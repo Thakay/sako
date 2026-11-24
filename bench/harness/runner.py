@@ -41,6 +41,9 @@ def harness_version():
     return dict(_HARNESS)
 
 
+# the client names a folder after the session; a record must not carry that ID
+SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
 @dataclass
 class Options:
     results: Path
@@ -203,7 +206,7 @@ class Run:
                     name = folder.name.replace(projects.name, "<run>", 1) + "/" + \
                         path.relative_to(folder).as_posix()
                     stat = path.stat()
-                    out[name] = [stat.st_size, stat.st_mtime_ns]
+                    out[SESSION_ID.sub("<session>", name)] = [stat.st_size, stat.st_mtime_ns]
         return out
 
     # ------------------------------------------------------------ sessions
