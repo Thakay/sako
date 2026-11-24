@@ -1,0 +1,90 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..36b0206ff4446c2bebb17f488b5ea4163bd34476 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -3,7 +3,7 @@
+ import argparse
+ import sys
+ 
+-from tally.report import totals
++from tally.report import below, totals
+ from tally.store import Store, StoreError
+ 
+ DEFAULT_DB = "tally.json"
+@@ -33,6 +33,10 @@ def cmd_list(store, args):
+ 
+ 
+ def cmd_report(store, args):
++    if args.below is not None:
++        for name, item in below(store.sorted_items(), args.below):
++            print(f"{name}: {item['qty']}")
++        return
+     for line in totals(store.sorted_items()):
+         print(line)
+ 
+@@ -56,6 +60,8 @@ def build_parser():
+     listing.set_defaults(run=cmd_list)
+ 
+     report = commands.add_parser("report", help="print the totals")
++    report.add_argument("--below", type=int, metavar="N",
++                        help="list only the items whose count is below N")
+     report.set_defaults(run=cmd_report)
+     return parser
+ 
+diff --git a/tally/report.py b/tally/report.py
+index 3d122e431b5ee2d67364e763dd768d91cfeb2c32..6c327a93a6b1087050a90ffc9a582859a1d98322 100644
+--- a/tally/report.py
++++ b/tally/report.py
+@@ -11,3 +11,8 @@ def totals(items):
+     lines = [f"items: {len(items)}", f"total: {sum(item['qty'] for _, item in items)}"]
+     lines += [f"tag {tag}: {count}" for tag, count in sorted(by_tag.items())]
+     return lines
++
++
++def below(items, limit):
++    """The (name, item) pairs whose count is below limit, in their order."""
++    return [(name, item) for name, item in items if item["qty"] < limit]
+diff --git a/tests/test_low_stock.py b/tests/test_low_stock.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1069e1aa3e2be3a055ad04d311dee7d4fc02f41c
+--- /dev/null
++++ b/tests/test_low_stock.py
+@@ -0,0 +1,38 @@
++import contextlib
++import io
++import tempfile
++import unittest
++from pathlib import Path
++
++from tally.cli import main
++
++
++def make_db(test):
++    folder = tempfile.TemporaryDirectory()
++    test.addCleanup(folder.cleanup)
++    return str(Path(folder.name) / "stock.json")
++
++
++def run_tally(db, *args):
++    out, err = io.StringIO(), io.StringIO()
++    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
++        code = main(["--db", db, *args])
++    return code, out.getvalue(), err.getvalue()
++
++
++class LowStockTest(unittest.TestCase):
++    def setUp(self):
++        self.db = make_db(self)
++        for name, qty in (("nut", "9"), ("bolt", "4"), ("tape", "3")):
++            run_tally(self.db, "add", name, qty)
++
++    def test_items_below_the_limit_are_listed_by_name(self):
++        self.assertEqual(run_tally(self.db, "report", "--below", "9"),
++                         (0, "bolt: 4\ntape: 3\n", ""))
++
++    def test_nothing_below_the_limit_prints_nothing(self):
++        self.assertEqual(run_tally(self.db, "report", "--below", "3"), (0, "", ""))
++
++
++if __name__ == "__main__":
++    unittest.main()

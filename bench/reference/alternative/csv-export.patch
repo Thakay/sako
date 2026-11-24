@@ -1,0 +1,66 @@
+diff --git a/README.md b/README.md
+index 947a441e94ad46ee38534c001366af629926622a..a7247c9e11ceb7473d1b39564d66272e1720b2ba 100644
+--- a/README.md
++++ b/README.md
+@@ -10,6 +10,7 @@ Run it from this folder. `--db PATH` names the data file, `tally.json` by defaul
+     python3 -m tally --db stock.json add NAME QTY [--tag TAG ...]
+     python3 -m tally --db stock.json remove NAME
+     python3 -m tally --db stock.json list
++    python3 -m tally --db stock.json export PATH   (a CSV file, header name,qty,tags)
+     python3 -m tally --db stock.json report
+ 
+ `add` adds QTY to the item, creating it when needed, and prints its new count as
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..bb5730cde40533918260e5d94d8f80d12f1e106f 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -3,6 +3,7 @@
+ import argparse
+ import sys
+ 
++from tally.csvfile import write_items
+ from tally.report import totals
+ from tally.store import Store, StoreError
+ 
+@@ -37,6 +38,11 @@ def cmd_report(store, args):
+         print(line)
+ 
+ 
++def cmd_export(store, args):
++    count = write_items(args.path, store.sorted_items())
++    print(f"exported {count} items")
++
++
+ def build_parser():
+     parser = argparse.ArgumentParser(prog="tally", description="Keep item counts in a file.")
+     parser.add_argument("--db", default=DEFAULT_DB, help=f"the data file (default {DEFAULT_DB})")
+@@ -52,6 +58,10 @@ def build_parser():
+     remove.add_argument("name")
+     remove.set_defaults(run=cmd_remove)
+ 
++    export = commands.add_parser("export", help="write the items as CSV")
++    export.add_argument("path", help="the CSV file to write")
++    export.set_defaults(run=cmd_export)
++
+     listing = commands.add_parser("list", help="list the items with their counts")
+     listing.set_defaults(run=cmd_list)
+ 
+diff --git a/tally/csvfile.py b/tally/csvfile.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..286eb692a15cb7799856d42ae6c546a496d1b9cb
+--- /dev/null
++++ b/tally/csvfile.py
+@@ -0,0 +1,13 @@
++"""Items as CSV rows."""
++
++import csv
++
++
++def write_items(path, items):
++    """Writes (name, item) pairs to path with the header name,qty,tags. Returns the count."""
++    with open(path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle)
++        writer.writerow(["name", "qty", "tags"])
++        for name, item in items:
++            writer.writerow([name, str(item["qty"]), ";".join(item["tags"])])
++    return len(items)

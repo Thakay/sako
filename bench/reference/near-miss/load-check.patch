@@ -1,0 +1,13 @@
+diff --git a/tally/store.py b/tally/store.py
+index f8854f843c5c36f476b4bf1ba39f7da0dbbe138d..8e0ace3aaa8e09f4abb76eac3f509fcc439c17b5 100644
+--- a/tally/store.py
++++ b/tally/store.py
+@@ -30,6 +30,8 @@ class Store:
+         for entry in data["items"]:
+             if not valid_entry(entry):
+                 raise StoreError(f"{path} holds an item that is not valid: {entry!r}")
++            if entry["qty"] < 0:
++                raise StoreError(f"item {entry['name']} has a negative quantity")
+             store.items[entry["name"]] = {"qty": entry["qty"], "tags": sorted(set(entry["tags"]))}
+         return store
+ 

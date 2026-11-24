@@ -1,0 +1,26 @@
+diff --git a/docs/data-format.md b/docs/data-format.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..f46dbec170f6dd93caa1ad1b332e48cead34d824
+--- /dev/null
++++ b/docs/data-format.md
+@@ -0,0 +1,20 @@
++# Data file format
++
++| Field | Type | Meaning |
++|---|---|---|
++| `items` | list | All items, in name order |
++| `name` | string | The item name, unique in the file |
++| `qty` | integer | The count |
++| `tags` | list | Tag names, sorted |
++
++A file with no items:
++
++```json
++{"items": []}
++```
++
++A file with one item:
++
++```json
++{"items": [{"name": "washer", "qty": 12, "tags": ["small"]}]}
++```

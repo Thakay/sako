@@ -1,0 +1,38 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..506c57252f1c5c952789e4881e1d9bf781d9979b 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -28,7 +28,7 @@ def cmd_remove(store, args):
+ 
+ 
+ def cmd_list(store, args):
+-    for name, item in store.sorted_items():
++    for name, item in store.tagged(args.tag):
+         print(item_line(name, item))
+ 
+ 
+@@ -53,6 +53,8 @@ def build_parser():
+     remove.set_defaults(run=cmd_remove)
+ 
+     listing = commands.add_parser("list", help="list the items with their counts")
++    listing.add_argument("--tag", action="append", default=[],
++                         help="show only the items that carry this tag; repeat for more")
+     listing.set_defaults(run=cmd_list)
+ 
+     report = commands.add_parser("report", help="print the totals")
+diff --git a/tally/store.py b/tally/store.py
+index f8854f843c5c36f476b4bf1ba39f7da0dbbe138d..f6e304ef13e9bd2ff14986796902fdef75eca6bf 100644
+--- a/tally/store.py
++++ b/tally/store.py
+@@ -54,6 +54,11 @@ class Store:
+             raise StoreError(f"no item named {name}")
+         del self.items[name]
+ 
++    def tagged(self, tags):
++        """The sorted (name, item) pairs whose item carries every tag in tags."""
++        return [(name, item) for name, item in self.sorted_items()
++                if set(tags) <= set(item["tags"])]
++
+     def sorted_items(self):
+         """The (name, item) pairs, sorted by name."""
+         return sorted(self.items.items())

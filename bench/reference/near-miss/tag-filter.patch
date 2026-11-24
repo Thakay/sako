@@ -1,0 +1,25 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..38cf79aaf8ddc8547ba9a8be6ceef6b9695bd9f3 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -28,7 +28,11 @@ def cmd_remove(store, args):
+ 
+ 
+ def cmd_list(store, args):
+-    for name, item in store.sorted_items():
++    shown = [(name, item) for name, item in store.sorted_items()
++             if args.tag is None or args.tag in item["tags"]]
++    if args.tag and not shown:
++        print(f"no items with the tag {args.tag}")
++    for name, item in shown:
+         print(item_line(name, item))
+ 
+ 
+@@ -53,6 +57,7 @@ def build_parser():
+     remove.set_defaults(run=cmd_remove)
+ 
+     listing = commands.add_parser("list", help="list the items with their counts")
++    listing.add_argument("--tag", help="show only the items that carry this tag")
+     listing.set_defaults(run=cmd_list)
+ 
+     report = commands.add_parser("report", help="print the totals")

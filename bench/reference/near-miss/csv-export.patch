@@ -1,0 +1,39 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..6f7a6f0eaf8dd6b3ebff2eb636596b0fbd16ffda 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -1,6 +1,7 @@
+ """The command line: python3 -m tally --db PATH <command>."""
+ 
+ import argparse
++import csv
+ import sys
+ 
+ from tally.report import totals
+@@ -37,6 +38,15 @@ def cmd_report(store, args):
+         print(line)
+ 
+ 
++def cmd_export(store, args):
++    with open(args.path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle, lineterminator="\n")
++        writer.writerow(["name", "qty", "tags"])
++        for name, item in store.sorted_items():
++            writer.writerow([name, item["qty"], ";".join(item["tags"])])
++    print(f"exported {len(store.items)} items")
++
++
+ def build_parser():
+     parser = argparse.ArgumentParser(prog="tally", description="Keep item counts in a file.")
+     parser.add_argument("--db", default=DEFAULT_DB, help=f"the data file (default {DEFAULT_DB})")
+@@ -57,6 +67,10 @@ def build_parser():
+ 
+     report = commands.add_parser("report", help="print the totals")
+     report.set_defaults(run=cmd_report)
++
++    export = commands.add_parser("export", help="write every item to a CSV file")
++    export.add_argument("path")
++    export.set_defaults(run=cmd_export)
+     return parser
+ 
+ 

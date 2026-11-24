@@ -1,0 +1,88 @@
+{
+  "about": "The task pool, in pool order. Each task's files list comes from its reference patch, and run.py selfcheck checks that they match.",
+  "tasks": [
+    {
+      "slug": "tag-filter",
+      "title": "Filter the list by tag",
+      "text": "Add an option `--tag TAG` to the `list` command that shows only the items that carry that tag.",
+      "done_when": [
+        "`list --tag TAG` prints the same lines as `list`, in the same order, but only for the items that carry the tag TAG.",
+        "When no item carries the tag, `list --tag TAG` prints nothing and exits with code 0."
+      ],
+      "after": [],
+      "files": ["tally/cli.py", "tests/test_tag_filter.py"]
+    },
+    {
+      "slug": "csv-export",
+      "title": "Export the items to CSV",
+      "text": "Add a command `export PATH` that writes every item to a CSV file.",
+      "done_when": [
+        "`export PATH` writes a CSV file at PATH whose first line is the header `name,qty,tags`, followed by one line per item, sorted by name.",
+        "Each item line holds the name, the quantity, and the item's tags in the order `list` shows them, joined by `;` and empty when the item has none, such as `nut,9,metal;small`.",
+        "The command prints `exported N items`, where N is the number of items.",
+        "The README's usage section has a line for `export PATH`."
+      ],
+      "after": [],
+      "files": ["README.md", "tally/cli.py", "tests/test_csv_export.py"]
+    },
+    {
+      "slug": "low-stock",
+      "title": "Report the items that run low",
+      "text": "Add an option `--below N` to the `report` command that lists the items whose quantity is below N.",
+      "done_when": [
+        "`report --below N` prints one line `NAME: QTY` for each item whose quantity is below N, sorted by name, and no other line.",
+        "When no item is below N, `report --below N` prints nothing and exits with code 0."
+      ],
+      "after": [],
+      "files": ["tally/cli.py", "tally/report.py", "tests/test_low_stock.py"]
+    },
+    {
+      "slug": "rename",
+      "title": "Rename an item",
+      "text": "Add a command `rename OLD NEW` that gives an item a new name and keeps its quantity and tags.",
+      "done_when": [
+        "`rename OLD NEW` gives the item OLD the name NEW with the same quantity and tags, and prints `renamed OLD to NEW`.",
+        "If OLD does not exist, it prints `error: no item named OLD` to standard error and exits with code 2. If NEW already exists, it prints `error: item NEW already exists` to standard error, exits with code 2 and changes nothing.",
+        "The README's usage section has a line for `rename OLD NEW`.",
+        "The changelog's `## Unreleased` section has a line that names `rename`."
+      ],
+      "after": [],
+      "files": ["CHANGELOG.md", "README.md", "tally/cli.py", "tally/store.py", "tests/test_rename.py"]
+    },
+    {
+      "slug": "csv-import",
+      "title": "Import items from CSV",
+      "text": "Add a command `import PATH` that reads a CSV file in the format that `export` writes and adds its items to the store.",
+      "done_when": [
+        "`import PATH` adds each item line of the file to the store the way `add` does, so the quantity adds to an existing item's quantity and the tags join its tags.",
+        "It prints `imported N items`, where N is the number of item lines in the file.",
+        "Running `export` on a store and then `import` of that file into an empty store gives the same `list` output.",
+        "If the file's first line is not the header `name,qty,tags`, it prints `error: not a tally CSV file` to standard error and exits with code 2."
+      ],
+      "after": ["csv-export"],
+      "files": ["tally/cli.py", "tests/test_csv_import.py"]
+    },
+    {
+      "slug": "load-check",
+      "title": "Refuse a damaged data file",
+      "text": "Loading a data file that holds an item with a negative quantity or an empty name must fail with a clear error. The fix belongs in `tally/store.py` alone.",
+      "done_when": [
+        "Any command run on a data file in which an item's `qty` is negative prints `error: item NAME has a negative quantity` to standard error, with that item's name for NAME, and exits with code 2.",
+        "Any command run on a data file in which an item's `name` is empty prints `error: an item has an empty name` to standard error and exits with code 2."
+      ],
+      "after": [],
+      "files": ["tally/store.py", "tests/test_load_check.py"]
+    },
+    {
+      "slug": "format-doc",
+      "title": "Document the data file",
+      "text": "Write a new page `docs/data-format.md` that documents the data file the tool reads and writes.",
+      "done_when": [
+        "The page names each field of the data file, `items`, `name`, `qty` and `tags`, each on a line that also gives its type as `list`, `string` or `integer`.",
+        "The page holds an example data file in a fenced code block marked `json`, and `list` run on that example exits with code 0 and prints at least one item."
+      ],
+      "after": [],
+      "files": ["docs/data-format.md"]
+    }
+  ]
+}

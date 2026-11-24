@@ -1,0 +1,31 @@
+diff --git a/docs/data-format.md b/docs/data-format.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..b88b60ca812f7e9dffd13df9b5c5b746ee42354a
+--- /dev/null
++++ b/docs/data-format.md
+@@ -0,0 +1,25 @@
++# The data file
++
++tally keeps its items in one JSON file, named with `--db PATH` (`tally.json` by
++default). A missing file counts as an empty one.
++
++The file holds one JSON object with one field:
++
++- `items` (list): the items, one object each, sorted by name.
++
++Each item has three fields:
++
++- `name` (string): the item's name.
++- `qty` (integer): how many there are.
++- `tags` (list of strings): the item's tags, sorted, each once.
++
++An example:
++
++```json
++{
++  "items": [
++    {"name": "bolt", "qty": 4, "tags": ["metal"]},
++    {"name": "tape", "qty": 3, "tags": []}
++  ]
++}
++```

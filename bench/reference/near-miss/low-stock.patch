@@ -1,0 +1,46 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..36b0206ff4446c2bebb17f488b5ea4163bd34476 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -3,7 +3,7 @@
+ import argparse
+ import sys
+ 
+-from tally.report import totals
++from tally.report import below, totals
+ from tally.store import Store, StoreError
+ 
+ DEFAULT_DB = "tally.json"
+@@ -33,6 +33,10 @@ def cmd_list(store, args):
+ 
+ 
+ def cmd_report(store, args):
++    if args.below is not None:
++        for name, item in below(store.sorted_items(), args.below):
++            print(f"{name}: {item['qty']}")
++        return
+     for line in totals(store.sorted_items()):
+         print(line)
+ 
+@@ -56,6 +60,8 @@ def build_parser():
+     listing.set_defaults(run=cmd_list)
+ 
+     report = commands.add_parser("report", help="print the totals")
++    report.add_argument("--below", type=int, metavar="N",
++                        help="list only the items whose count is below N")
+     report.set_defaults(run=cmd_report)
+     return parser
+ 
+diff --git a/tally/report.py b/tally/report.py
+index 3d122e431b5ee2d67364e763dd768d91cfeb2c32..d4444fbc8c09f01cf797ae547cfb006d73b18c8c 100644
+--- a/tally/report.py
++++ b/tally/report.py
+@@ -11,3 +11,8 @@ def totals(items):
+     lines = [f"items: {len(items)}", f"total: {sum(item['qty'] for _, item in items)}"]
+     lines += [f"tag {tag}: {count}" for tag, count in sorted(by_tag.items())]
+     return lines
++
++
++def below(items, limit):
++    """The (name, item) pairs whose count is below limit, in their order."""
++    return [(name, item) for name, item in items if item["qty"] <= limit]

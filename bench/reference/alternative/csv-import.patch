@@ -1,0 +1,36 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index 6f7a6f0eaf8dd6b3ebff2eb636596b0fbd16ffda..1fdcde29797ea9c741c91309e624cf5bd216092d 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -47,6 +47,20 @@ def cmd_export(store, args):
+     print(f"exported {len(store.items)} items")
+ 
+ 
++def cmd_import(store, args):
++    count = 0
++    with open(args.path, encoding="utf-8", newline="") as handle:
++        reader = csv.DictReader(handle)
++        if reader.fieldnames != ["name", "qty", "tags"]:
++            raise StoreError("not a tally CSV file")
++        for row in reader:
++            tags = [tag for tag in (row["tags"] or "").split(";") if tag]
++            store.add(row["name"], int(row["qty"]), tags)
++            count += 1
++    store.save()
++    print(f"imported {count} items")
++
++
+ def build_parser():
+     parser = argparse.ArgumentParser(prog="tally", description="Keep item counts in a file.")
+     parser.add_argument("--db", default=DEFAULT_DB, help=f"the data file (default {DEFAULT_DB})")
+@@ -71,6 +85,10 @@ def build_parser():
+     export = commands.add_parser("export", help="write every item to a CSV file")
+     export.add_argument("path")
+     export.set_defaults(run=cmd_export)
++
++    importing = commands.add_parser("import", help="add the items of a CSV file")
++    importing.add_argument("path")
++    importing.set_defaults(run=cmd_import)
+     return parser
+ 
+ 

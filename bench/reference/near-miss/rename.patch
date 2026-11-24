@@ -1,0 +1,60 @@
+diff --git a/README.md b/README.md
+index 947a441e94ad46ee38534c001366af629926622a..0ab5140e83588bd2c09c92160dfc1a176987959d 100644
+--- a/README.md
++++ b/README.md
+@@ -9,6 +9,7 @@ Run it from this folder. `--db PATH` names the data file, `tally.json` by defaul
+ 
+     python3 -m tally --db stock.json add NAME QTY [--tag TAG ...]
+     python3 -m tally --db stock.json remove NAME
++    python3 -m tally --db stock.json rename OLD NEW
+     python3 -m tally --db stock.json list
+     python3 -m tally --db stock.json report
+ 
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..d85657b9c866a906a6e15eec442dae15b5cb9cc4 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -27,6 +27,12 @@ def cmd_remove(store, args):
+     print(f"removed {args.name}")
+ 
+ 
++def cmd_rename(store, args):
++    store.rename(args.old, args.new)
++    store.save()
++    print(f"renamed {args.old} to {args.new}")
++
++
+ def cmd_list(store, args):
+     for name, item in store.sorted_items():
+         print(item_line(name, item))
+@@ -52,6 +58,11 @@ def build_parser():
+     remove.add_argument("name")
+     remove.set_defaults(run=cmd_remove)
+ 
++    rename = commands.add_parser("rename", help="give an item a new name")
++    rename.add_argument("old")
++    rename.add_argument("new")
++    rename.set_defaults(run=cmd_rename)
++
+     listing = commands.add_parser("list", help="list the items with their counts")
+     listing.set_defaults(run=cmd_list)
+ 
+diff --git a/tally/store.py b/tally/store.py
+index f8854f843c5c36f476b4bf1ba39f7da0dbbe138d..2c5af8e23689e8db32d098003caa75a8c1876073 100644
+--- a/tally/store.py
++++ b/tally/store.py
+@@ -54,6 +54,14 @@ class Store:
+             raise StoreError(f"no item named {name}")
+         del self.items[name]
+ 
++    def rename(self, old, new):
++        """Gives the item called old the name new."""
++        if old not in self.items:
++            raise StoreError(f"no item named {old}")
++        if new in self.items:
++            raise StoreError(f"item {new} already exists")
++        self.items[new] = self.items.pop(old)
++
+     def sorted_items(self):
+         """The (name, item) pairs, sorted by name."""
+         return sorted(self.items.items())

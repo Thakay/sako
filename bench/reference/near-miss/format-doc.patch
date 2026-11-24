@@ -1,0 +1,20 @@
+diff --git a/docs/data-format.md b/docs/data-format.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..42584853d60a442d8ba1ed24b8d81fbde9e1dfc8
+--- /dev/null
++++ b/docs/data-format.md
+@@ -0,0 +1,14 @@
++# The data file
++
++The data file is JSON. Each item is an object with these fields:
++
++- `items` (list): every item.
++- `name` (string): the item's name.
++- `qty` (integer): how many there are.
++- `tags` (list): the item's tags.
++
++An example item:
++
++```json
++{"name": "bolt", "qty": 4, "tags": ["metal"]}
++```

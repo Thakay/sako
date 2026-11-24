@@ -1,0 +1,17 @@
+{
+  "about": "The task-file arm as its author delivered it. Files are stored here under other names so that no tool reads them as this repository's own instructions. The harness installs each one, byte for byte, at the path on the right.",
+  "install": {
+    "rules.md": "CLAUDE.md",
+    "stop-check.sh": "scripts/stop-check.sh",
+    "settings.json": ".claude/settings.json"
+  },
+  "task_file": {
+    "path": "TASKS.md",
+    "format": "NOTES-FOR-INTEGRATOR.md",
+    "example": "tasks-example.md"
+  },
+  "notes": [
+    "settings.json was written by the integrator with the exact line the author's note gives, because the author session could not write under .claude/.",
+    "brief.md is the full brief the author session got. It had no other input."
+  ]
+}

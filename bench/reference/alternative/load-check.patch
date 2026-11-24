@@ -1,0 +1,27 @@
+diff --git a/tally/store.py b/tally/store.py
+index f8854f843c5c36f476b4bf1ba39f7da0dbbe138d..44910442e35d27b916ba4739789653c3b94a67c8 100644
+--- a/tally/store.py
++++ b/tally/store.py
+@@ -28,6 +28,7 @@ class Store:
+         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+             raise StoreError(f"{path} is not a tally data file")
+         for entry in data["items"]:
++            check_entry(entry)
+             if not valid_entry(entry):
+                 raise StoreError(f"{path} holds an item that is not valid: {entry!r}")
+             store.items[entry["name"]] = {"qty": entry["qty"], "tags": sorted(set(entry["tags"]))}
+@@ -59,6 +60,14 @@ class Store:
+         return sorted(self.items.items())
+ 
+ 
++def check_entry(entry):
++    """Raises a StoreError for an item with an empty name or a count below zero."""
++    if isinstance(entry, dict) and entry.get("name") == "":
++        raise StoreError("an item has an empty name")
++    if isinstance(entry, dict) and isinstance(entry.get("qty"), int) and entry["qty"] < 0:
++        raise StoreError(f"item {entry.get('name')} has a negative quantity")
++
++
+ def valid_entry(entry):
+     """True when entry has a string name, a whole-number qty and a list of string tags."""
+     return (isinstance(entry, dict) and isinstance(entry.get("name"), str)

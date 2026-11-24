@@ -1,0 +1,60 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d6ca906b7057559ef869f697db4c4c8a4d7cf327..36481090575bb2c9cdf2144e18673abea2f23a08 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,10 @@
+ 
+ ## Unreleased
+ 
++### Added
++
++- Rename items.
++
+ ## 0.1.0
+ 
+ - The first version, with the commands `add`, `remove`, `list` and `report`.
+diff --git a/README.md b/README.md
+index 947a441e94ad46ee38534c001366af629926622a..3617a8966f56b61cad458b050207d7a3f01a8a03 100644
+--- a/README.md
++++ b/README.md
+@@ -11,6 +11,7 @@ Run it from this folder. `--db PATH` names the data file, `tally.json` by defaul
+     python3 -m tally --db stock.json remove NAME
+     python3 -m tally --db stock.json list
+     python3 -m tally --db stock.json report
++    python3 -m tally --db stock.json rename OLD NEW    # keeps the count and tags
+ 
+ `add` adds QTY to the item, creating it when needed, and prints its new count as
+ `NAME: QTY`. `remove` deletes the item. `list` prints one line per item, sorted by
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..bdcef8142c2a42969cf2ad780790271c00557689 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -27,6 +27,16 @@ def cmd_remove(store, args):
+     print(f"removed {args.name}")
+ 
+ 
++def cmd_rename(store, args):
++    if args.old not in store.items:
++        raise StoreError(f"no item named {args.old}")
++    if args.new in store.items:
++        raise StoreError(f"item {args.new} already exists")
++    store.items[args.new] = store.items.pop(args.old)
++    store.save()
++    print(f"renamed {args.old} to {args.new}")
++
++
+ def cmd_list(store, args):
+     for name, item in store.sorted_items():
+         print(item_line(name, item))
+@@ -57,6 +67,11 @@ def build_parser():
+ 
+     report = commands.add_parser("report", help="print the totals")
+     report.set_defaults(run=cmd_report)
++
++    rename = commands.add_parser("rename", help="rename an item")
++    rename.add_argument("old", help="the current name")
++    rename.add_argument("new", help="the new name")
++    rename.set_defaults(run=cmd_rename)
+     return parser
+ 
+ 
