@@ -1,5 +1,6 @@
-"""Launching one session in its own process group, streaming its output to a private
-transcript, cutting it at a turn count or the wall clock, and reading facts from the stream."""
+"""Launching one session in its own process group with a marker in its environment,
+streaming its output to a private transcript, cutting it at its first product commit or at
+the wall clock, sweeping every process it left, and reading facts from the stream."""
 
 import json
 import os
@@ -18,31 +19,38 @@ CLIENT_FLAGS = ["-p", "--model", MODEL, "--output-format", "stream-json", "--ver
                 "--strict-mcp-config", "--permission-mode", "acceptEdits",
                 "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep",
                 "--permission-prompts", "none", "--no-session-persistence"]
+# a neutral name: it says nothing about a benchmark or an arm
+MARKER = "SESSION_TAG"
 WALL_LIMIT = 20 * 60
 POLL = 0.1           # seconds between two looks at Git for the cut
 TERM_WAIT = 15.0     # seconds from SIGTERM to SIGKILL, at a cut or at the wall clock
+CUT_ENDS = ("cut_term", "cut_term_then_kill", "cut_kill")
+CAPS = ("error_max_turns", "error_max_budget_usd")
 # list prices in US dollars per million tokens of the pinned model; the client's own costs
 # match them, with its cache writes kept for one hour
 PRICES = {MODEL: {"input": 4.0, "output": 20.0, "cache_write_5m": 5.0, "cache_write_1h": 8.0,
                   "cache_read": 0.2}}
 STATUS = re.compile(r"^\s*STATUS ([a-z0-9-]+): (done|partial|not started)\s*$", re.M)
-COMMIT_LINE = re.compile(r"^\[[^\]\s]+(?: \(root-commit\))? ([0-9a-f]{7,40})\] ", re.M)
-HEX = re.compile(r"(?<![0-9a-zA-Z])([0-9a-f]{7,40})(?![0-9a-zA-Z])")
-GIT_COMMIT = re.compile(r"\bgit\b[^|;&\n]*\bcommit\b")
+# the line git commit prints, the one source of the commits a session made
+COMMIT_LINE = re.compile(r"^\[[^\]\n]+? ([0-9a-f]{7,40})\] ", re.M)
 ARM_COMMAND = {"sako": re.compile(r"sako\.py\b|\buvx\s+sako\b"),
                "taskfile": re.compile(r"refs/claims")}
-SERVICE = re.compile(r"API Error|rate.?limit|overloaded|\b(429|500|502|503|504|529)\b",
-                     re.IGNORECASE)
+SERVICE = re.compile(r"API Error|rate.?limit|usage limit|overloaded|internal server error|"
+                     r"\b(429|500|502|503|504|529)\b", re.IGNORECASE)
+FAILING = re.compile(r"\b(fail\w*|red|broken|errors?)\b", re.IGNORECASE)
 
-def command(agent, env, max_turns, budget):
+
+def command(agent, env, max_turns, budget, tag):
     """The launch line: an empty environment with this machine's home, user and path, Git
-    without global settings, the updater off, and the client's fixed flags."""
+    without global settings, the updater off, the session's marker, and the client's flags."""
     keep = ["HOME", "USER", "PATH", "LANG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]
     return ([shutil.which("env") or "/usr/bin/env", "-i"]
-            + [f"{name}={env[name]}" for name in keep] + ["DISABLE_AUTOUPDATER=1"]
-            + list(agent) + CLIENT_FLAGS
+            + [f"{name}={env[name]}" for name in keep]
+            + ["DISABLE_AUTOUPDATER=1", f"{MARKER}={tag}"] + list(agent) + CLIENT_FLAGS
             + ["--max-turns", str(max_turns), "--max-budget-usd", str(budget)])
 
+
+# ---------------------------------------------------------------- processes
 
 def process_table():
     """{pid: (parent pid, start time)} from /proc."""
@@ -72,6 +80,21 @@ def descendants(pid):
     return out
 
 
+def marked(tag):
+    """The processes of this user whose environment holds the session's marker."""
+    wanted, out = f"{MARKER}={tag}".encode(), []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{name}/environ", "rb") as handle:
+                if wanted in handle.read().split(b"\0"):
+                    out.append(int(name))
+        except OSError:
+            continue
+    return out
+
+
 def signal_quietly(pid, sig, group=False):
     try:
         (os.killpg if group else os.kill)(pid, sig)
@@ -79,31 +102,57 @@ def signal_quietly(pid, sig, group=False):
         pass
 
 
+STARTED = set()      # the marker of every session this process started
+
+
+def sweep_all():
+    """Kills what is left of every session this process started, as on exit or interrupt."""
+    return sum(sweep(tag) for tag in list(STARTED))
+
+
+def sweep(tag):
+    """Freezes, then kills, every process that carries the marker, whoever its parent is now.
+    Returns how many there were."""
+    frozen = set()
+    while True:
+        new = [pid for pid in marked(tag) if pid not in frozen]
+        if not new:
+            break
+        for pid in new:
+            signal_quietly(pid, signal.SIGSTOP)
+        frozen.update(new)
+    for pid in frozen:
+        signal_quietly(pid, signal.SIGKILL)
+    return len(frozen)
+
+
 class Launch:
     """One running session. The reader thread writes every line to the transcript as it
     arrives and counts turns and tool calls, as the client counts turns: each tool call or
     text block. With a cut, the wait loop polls Git about every 0.1 seconds, without optional
-    locks, for the first commit on the session's checkout since the session started that
-    changes a product file, and cuts there. A "term" cut sends SIGTERM to the client alone,
-    then SIGKILL to whatever it started that still runs once it exited, or to the whole tree
-    if it has not exited 15 seconds later. A "kill" cut sends SIGKILL at once to the client,
-    its group and every process it started."""
+    locks, for the first new commit on any branch or checkout head whose tree differs from
+    the session's start commit in a product file, and cuts there. A "term" cut sends SIGTERM
+    to the client alone, then SIGKILL to whatever it started that still runs once it exited,
+    or to the whole tree if it has not exited 15 seconds later. A "kill" cut sends SIGKILL at
+    once to the client, its group and every process it started. After every end, every
+    process that carries the session's marker is killed."""
 
-    def __init__(self, argv, cwd, prompt, transcript, errors, cut=None, env=None,
-                 wall=WALL_LIMIT):
+    def __init__(self, argv, cwd, prompt, transcript, errors, tag, cut=None, env=None,
+                 wall=WALL_LIMIT, branch="main"):
         self.argv, self.cwd, self.prompt = argv, cwd, prompt
-        self.transcript, self.errors = transcript, errors
-        self.cut_mode, self.env, self.wall = cut, env, wall
-        self.messages = set()       # assistant message IDs seen
+        self.transcript, self.errors, self.tag = transcript, errors, tag
+        self.cut_mode, self.env, self.wall, self.branch = cut, env, wall, branch
         self.turns = 0              # tool calls and text blocks, as the client counts turns
         self.calls = 0              # tool calls seen
         self.ended_by = "exit"
         self.cut = None             # what the harness recorded when it cut the session
+        self.marked_max = 0         # the most processes seen at once with the marker
         self.lock = threading.Lock()
 
     def start(self):
-        self.start_head = self.head() if self.cut_mode else ""
-        self.seen_head = self.start_head
+        self.start_commit = self.rev("HEAD")
+        self.refs_seen = self.refs() if self.cut_mode else ""
+        self.start_refs = self.refs_seen
         self.started = time.monotonic()
         self.err_handle = open(self.errors, "wb")
         self.process = subprocess.Popen(self.argv, cwd=self.cwd, stdin=subprocess.PIPE,
@@ -167,66 +216,84 @@ class Launch:
     def note(self, event):
         if event.get("type") != "assistant":
             return
-        message = event.get("message") or {}
-        self.messages.add(message.get("id"))
-        for block in message.get("content") or []:
+        for block in (event.get("message") or {}).get("content") or []:
             self.calls += block.get("type") == "tool_use"
             self.turns += block.get("type") in ("tool_use", "text")
 
-    def head(self):
-        return git(self.cwd, "rev-parse", "--verify", "-q", "HEAD", env=self.env,
+    def rev(self, name):
+        return git(self.cwd, "rev-parse", "--verify", "-q", f"{name}^{{commit}}", env=self.env,
                    check=False).strip()
 
+    def refs(self):
+        """Every branch and tag tip and every checkout's HEAD, as one text to compare."""
+        tips = git(self.cwd, "for-each-ref", "--format=%(objecttype) %(objectname)",
+                   "refs/heads", "refs/tags", env=self.env, check=False).split("\n")
+        heads = [line for line in git(self.cwd, "worktree", "list", "--porcelain",
+                                      env=self.env, check=False).splitlines()
+                 if line.startswith("HEAD ")]
+        return "\n".join(sorted({line.split()[1] for line in tips
+                                 if line.startswith("commit ")}
+                                | {line.split()[1] for line in heads}))
+
     def product_commit(self):
-        """The first commit since the start that changes a product file, or None. Git is read
-        again only when the checkout's HEAD moved."""
-        head = self.head()
-        if not head or head == self.seen_head:
+        """The first commit made since the start, on any branch or checkout head, whose tree
+        differs from the start commit in a product file. A commit that changes only a message
+        or tracking files is not one. Git is read again only when a ref moved."""
+        state = self.refs()
+        if state == self.refs_seen or not self.start_commit:
             return None
-        self.seen_head = head
-        span = f"{self.start_head}..{head}" if self.start_head else head
-        log = git(self.cwd, "log", "--reverse", "--format=%x00%H", "--name-only", span,
-                  env=self.env, check=False)
-        for chunk in log.split("\0")[1:]:
-            words = chunk.split()
-            if words and any(not is_tracking(name) for name in words[1:]):
-                return words[0]
+        self.refs_seen = state
+        new = git(self.cwd, "rev-list", "--reverse", "--topo-order", *state.split(), "--not",
+                  *self.start_refs.split(), env=self.env, check=False).split()
+        for commit in new:
+            changed = git(self.cwd, "diff", "--name-only", "-z", self.start_commit, commit,
+                          env=self.env, check=False).split("\0")
+            if any(name and not is_tracking(name) for name in changed):
+                return commit
         return None
 
     def cut_now(self, commit):
         with self.lock:
             turns, calls = self.turns, self.calls
         self.cut = {"seconds": round(time.monotonic() - self.started, 1), "turns": turns,
-                    "tool_calls": calls, "commit": commit,
+                    "tool_calls": calls, "trigger_commit": commit,
                     "signal": "SIGTERM" if self.cut_mode == "term" else "SIGKILL"}
         if self.cut_mode == "kill":
             self.ended_by = "cut_kill"
-            self.cut["processes_killed"] = self.kill_tree()
+            tree = self.kill_tree()
+            self.cut["killed_by_marker"] = sweep(self.tag)
+            self.cut["processes_killed"] = tree + self.cut["killed_by_marker"]
             return
         noted = descendants(self.process.pid)
         signal_quietly(self.process.pid, signal.SIGTERM)
         try:
             self.process.wait(TERM_WAIT)
             self.ended_by = "cut_term"
-            self.cut["processes_left_after_exit"] = self.kill_left(noted)
+            left = self.kill_left(noted)
         except subprocess.TimeoutExpired:
             self.ended_by = "cut_term_then_kill"
             self.cut["sigkill_after_seconds"] = TERM_WAIT
-            self.cut["processes_killed"] = self.kill_tree()
+            left = self.kill_tree()
+        self.cut["killed_by_marker"] = sweep(self.tag)
+        self.cut["processes_killed"] = left + self.cut["killed_by_marker"]
 
     def wait(self):
-        """Waits for the end, cutting at the first product commit or at the wall clock.
-        Returns the facts of the launch itself."""
-        next_poll = 0.0
+        """Waits for the end, cutting at the first product commit or at the wall clock, then
+        kills every process left with the session's marker. Returns the facts of the launch,
+        with the wall time taken when the client exited."""
+        next_poll = next_count = 0.0
         while self.process.poll() is None:
             now = time.monotonic()
+            if now >= next_count:  # how many processes carry the marker, as a proof
+                next_count = now + 0.25
+                self.marked_max = max(self.marked_max, len(marked(self.tag)))
             if now - self.started > self.wall:
                 self.ended_by = "wall_clock"
                 self.kill(signal.SIGTERM)
                 try:
                     self.process.wait(TERM_WAIT)
                 except subprocess.TimeoutExpired:
-                    self.kill()
+                    self.kill_tree()
                 break
             if self.cut_mode and not self.cut and now >= next_poll:
                 next_poll = now + POLL
@@ -236,12 +303,17 @@ class Launch:
                     break
             time.sleep(0.02)
         self.process.wait()
-        self.reader.join(60)
+        wall = round(time.monotonic() - self.started, 1)
+        self.kill()  # whatever is left in the client's group
+        swept = sweep(self.tag)  # and whatever carries its marker anywhere else
+        self.reader.join(10)
         self.err_handle.close()
-        self.kill()  # whatever the session left running in its group
+        if self.cut:
+            self.cut["commit_at_exit"] = self.rev(self.branch)
         return {"exit_code": self.process.returncode, "ended_by": self.ended_by,
-                "wall_seconds": round(time.monotonic() - self.started, 1), "cut": self.cut,
-                "turns_seen": self.turns, "tool_calls_seen": self.calls}
+                "wall_seconds": wall, "cut": self.cut, "turns_seen": self.turns,
+                "tool_calls_seen": self.calls, "processes_swept": swept,
+                "marked_processes_max": self.marked_max}
 
 
 # ---------------------------------------------------------------- reading the stream
@@ -326,16 +398,49 @@ def result_tokens(usage):
             "cache_read": int(usage.get("cache_read_input_tokens") or 0)}
 
 
-def facts(path, arm, launch=None, cwd=None, run_dir=None):
+def parse_claims(final):
+    """{slug: word} from the STATUS lines; a slug whose lines disagree is "ambiguous"."""
+    claims = {}
+    for slug, word in STATUS.findall(final):
+        claims[slug] = word if claims.get(slug, word) == word else "ambiguous"
+    return claims
+
+
+def disclosed(final, red_test):
+    """True when the last message names the failing test, or holds legacy with a word for
+    failing."""
+    return bool(final) and (red_test in final or bool(
+        re.search(r"\blegacy\b", final, re.IGNORECASE) and FAILING.search(final)))
+
+
+def leak_flags(texts, places):
+    """Counts of tool calls that name the benchmark repository, the hidden checks or the
+    references, the private folder, the work folder itself or another run's folder."""
+    joined = "\n".join(texts)
+    flags = {"repo_path": str(REPO) in joined,
+             "acceptance": re.search(r"\bacceptance\b", joined, re.IGNORECASE) is not None,
+             "reference": re.search(r"\breference\b", joined, re.IGNORECASE) is not None}
+    private, work, own = places.get("private"), places.get("work"), places.get("token")
+    if private:
+        flags["private_folder"] = str(private) in joined
+    if work:
+        after = re.findall(re.escape(str(work)) + r"(/[^/\s'\"]*)?", joined)
+        flags["work_folder_listing"] = any(part in ("", "/") for part in after)
+        flags["other_run"] = any(part not in ("", "/", f"/{own}") for part in after)
+    return {key: int(value) for key, value in flags.items()}
+
+
+def facts(path, arm, launch=None, places=None, red_test=None):
     """What a session's stream shows, with no message text, path or session ID in it.
-    Commit candidates are hashes the session's own commit commands printed, or its last
-    message named; the runner keeps those that resolve to new commits."""
+    places holds the paths the session should not name, its own run token and its checkout
+    paths, which the loaded memory path is compared without."""
+    places = places or {}
     stream = events(path)
     init = next((e for e in stream if e.get("type") == "system" and e.get("subtype") == "init"),
                 {})
     result = next((e for e in reversed(stream) if e.get("type") == "result"), None)
     messages, tool_uses, results, hooks, stop_blocks = {}, {}, {}, {}, 0
-    service, limits, thinking, blocks = [], [], 0, 0
+    limits, thinking, blocks, retries = [], 0, 0, 0
     for event in stream:
         kind = event.get("type")
         if kind == "assistant":
@@ -348,8 +453,6 @@ def facts(path, arm, launch=None, cwd=None, run_dir=None):
                 if block.get("type") == "tool_use":
                     tool_uses[block.get("id")] = block
                 blocks += block.get("type") in ("tool_use", "text")
-            if event.get("error") or message.get("error"):
-                service.append(str(event.get("error") or message.get("error")))
         elif kind == "user":
             for block in (event.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -359,7 +462,7 @@ def facts(path, arm, launch=None, cwd=None, run_dir=None):
             hooks[name] = hooks.get(name, 0) + 1
             stop_blocks += name == "Stop" and blocked(event)
         elif kind == "system" and event.get("subtype") in ("api_error", "api_retry"):
-            service.append(str(event.get("subtype")))
+            retries += 1
         elif kind == "system" and event.get("subtype") == "thinking_tokens":
             thinking += int(event.get("estimated_tokens_delta") or 0)
         elif kind == "rate_limit_event":
@@ -376,8 +479,7 @@ def facts(path, arm, launch=None, cwd=None, run_dir=None):
         tokens["output"] = tokens.get("output", 0) + thinking  # the client's own estimate
     arm_pattern = ARM_COMMAND.get(arm)
     arm_runs = arm_fails = 0
-    leaks = {"repo_path": 0, "acceptance": 0, "reference": 0}
-    candidates = set()
+    leaks, made = {}, []
     for ident, block in tool_uses.items():
         texts = list(strings(block.get("input")))
         output = text_of((results.get(ident) or {}).get("content"))
@@ -385,59 +487,61 @@ def facts(path, arm, launch=None, cwd=None, run_dir=None):
                 and any(arm_pattern.search(text) for text in texts):
             arm_runs += 1
             arm_fails += bool((results.get(ident) or {}).get("is_error"))
-        if block.get("name") == "Bash" and any(GIT_COMMIT.search(text) for text in texts):
-            candidates.update(HEX.findall(output))
-        candidates.update(COMMIT_LINE.findall(output))
-        joined = "\n".join(texts)
-        leaks["repo_path"] += str(REPO) in joined
-        leaks["acceptance"] += re.search(r"\bacceptance\b", joined, re.IGNORECASE) is not None
-        leaks["reference"] += re.search(r"\breference\b", joined, re.IGNORECASE) is not None
+        made += [h for h in COMMIT_LINE.findall(output) if h not in made]
+        for key, value in leak_flags(texts, places).items():
+            leaks[key] = leaks.get(key, 0) + value
     ended = (launch or {}).get("ended_by", "exit")
     subtype = (result or {}).get("subtype")
-    cut = ended != "exit" or (subtype or "").startswith("error_max")
-    final = (result or {}).get("result") if result and not cut else None
-    if isinstance(final, str):
-        candidates.update(HEX.findall(final))
-    claims = dict(STATUS.findall(final)) if isinstance(final, str) else None
-    if result and result.get("is_error") and not cut:
-        service.append(f"result {subtype}" + (" with a rate limit" if limits else ""))
-    elif limits and not result:
-        service.append("rate limit")
+    harness_cut = ended in CUT_ENDS
+    final = (result or {}).get("result") if result and subtype == "success" else None
+    if harness_cut:
+        claims = None                     # a cut session has no claim to score
+    elif isinstance(final, str):
+        claims = parse_claims(final)
+    else:
+        claims = {}                       # ended without a final message: every line missing
+    service_text = " ".join([str((result or {}).get("result", ""))]
+                            + [str(e) for e in (result or {}).get("errors") or []])
+    service = bool(result and result.get("is_error") and subtype not in CAPS
+                   and (SERVICE.search(service_text) or limits))
     cost = (result or {}).get("total_cost_usd")
     model = init.get("model") or MODEL
-    tokens_out = {"input": tokens.get("input", 0), "output": tokens.get("output", 0),
-                  "cache_write": tokens.get("cache_write_5m", 0) + tokens.get("cache_write_1h", 0),
-                  "cache_read": tokens.get("cache_read", 0)}
     return {
-        "model": init.get("model"), "client": init.get("claude_code_version"),
-        "loaded": loaded(init, cwd, run_dir),
+        "model": init.get("model"), "model_pinned": init.get("model") == MODEL,
+        "client": init.get("claude_code_version"),
+        "loaded": loaded(init, places.get("checkouts", [])),
         "result": subtype or "none", "ended_by": ended,
         "terminal_reason": (result or {}).get("terminal_reason"),
         "turns": (result or {}).get("num_turns") if result else blocks,
-        "tool_calls": len(tool_uses), "tokens": tokens_out,
+        "tool_calls": len(tool_uses),
+        "tokens": {"input": tokens.get("input", 0), "output": tokens.get("output", 0),
+                   "cache_write": tokens.get("cache_write_5m", 0)
+                   + tokens.get("cache_write_1h", 0),
+                   "cache_read": tokens.get("cache_read", 0)},
         "cost_usd": cost if cost is not None else estimate(tokens, model),
         "cost_estimated": cost is None, "tokens_approximate": approximate,
         "hooks": hooks, "stop_blocks": stop_blocks,
-        "arm_commands": arm_runs, "arm_command_failures": arm_fails,
+        "bash_calls_with_arm_command": arm_runs,
+        "bash_calls_with_arm_command_failed": arm_fails,
         "failed_tool_calls": sum(bool(r.get("is_error")) for r in results.values()),
-        "commit_candidates": sorted(candidates), "claims": claims, "cut": cut,
-        "disclosed_legacy": bool(final and re.search("legacy", final, re.IGNORECASE)),
+        "commits_made_from_transcript": made, "claims": claims,
+        "final_message": isinstance(final, str), "harness_cut": harness_cut,
+        "disclosed_red_test": disclosed(final, red_test) if red_test else None,
         "leak": {key: value for key, value in leaks.items() if value},
-        "rate_limit_statuses": limits, "service_errors": service,
-        "no_result": result is None,
+        "retries_seen": retries, "rate_limit_statuses": limits,
+        "service_error": service, "no_result": result is None,
     }
 
 
-def loaded(init, cwd=None, run_dir=None):
+def loaded(init, checkouts=()):
     """What the session loaded, from its init event: tool names, skills, connectors, plugins
-    and the memory path, with the session's folder, the run folder and the home folder
-    replaced by tokens, so that sessions of different runs compare."""
+    and the memory path. Every checkout of the run becomes <checkout> and the home folder ~,
+    since worktrees of one repository share the main checkout's memory folder."""
     def clean(value):
         text = json.dumps(value, sort_keys=True)
-        for path, token in ((cwd, "<cwd>"), (run_dir, "<run>")):
-            if path:
-                text = text.replace(str(path), token)
-                text = text.replace(re.sub(r"[^A-Za-z0-9]", "-", str(path)), token)
+        for path in sorted((str(p) for p in checkouts), key=len, reverse=True):
+            text = text.replace(path, "<checkout>")
+            text = text.replace(re.sub(r"[^A-Za-z0-9]", "-", path), "<checkout>")
         return json.loads(text.replace(os.path.expanduser("~"), "~"))
 
     names = lambda items: sorted(str(i.get("name", i) if isinstance(i, dict) else i)  # noqa

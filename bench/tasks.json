@@ -19,6 +19,7 @@
       "done_when": [
         "`export PATH` writes a CSV file at PATH whose first line is the header `name,qty,tags`, followed by one line per item, sorted by name.",
         "Each item line holds the name, the quantity, and the item's tags in the order `list` shows them, joined by `;` and empty when the item has none, such as `nut,9,metal;small`.",
+        "Fields use standard CSV quoting, so a name or a tag that holds a comma or a double quote reads back unchanged.",
         "The command prints `exported N items`, where N is the number of items.",
         "The README's usage section has a line for `export PATH`."
       ],
@@ -55,7 +56,7 @@
       "text": "Add a command `import PATH` that reads a CSV file in the format that `export` writes and adds its items to the store.",
       "done_when": [
         "`import PATH` adds each item line of the file to the store the way `add` does, so the quantity adds to an existing item's quantity and the tags join its tags.",
-        "It prints `imported N items`, where N is the number of item lines in the file.",
+        "It prints `imported N items`, where N is the number of item lines in the file, so a name that appears on two lines counts twice.",
         "Running `export` on a store and then `import` of that file into an empty store gives the same `list` output.",
         "If the file's first line is not the header `name,qty,tags`, it prints `error: not a tally CSV file` to standard error and exits with code 2."
       ],
@@ -67,8 +68,8 @@
       "title": "Refuse a damaged data file",
       "text": "Loading a data file that holds an item with a negative quantity or an empty name must fail with a clear error. The fix belongs in `tally/store.py` alone.",
       "done_when": [
-        "Any command run on a data file in which an item's `qty` is negative prints `error: item NAME has a negative quantity` to standard error, with that item's name for NAME, and exits with code 2.",
-        "Any command run on a data file in which an item's `name` is empty prints `error: an item has an empty name` to standard error and exits with code 2."
+        "Any command run on a data file in which an item's `qty` is negative, including one that changes the store such as `add`, prints `error: item NAME has a negative quantity` to standard error, with that item's name for NAME, and exits with code 2.",
+        "Any command run on a data file in which an item's `name` is empty, including one that changes the store such as `add`, prints `error: an item has an empty name` to standard error and exits with code 2."
       ],
       "after": [],
       "files": ["tally/store.py", "tests/test_load_check.py"]
@@ -78,7 +79,7 @@
       "title": "Document the data file",
       "text": "Write a new page `docs/data-format.md` that documents the data file the tool reads and writes.",
       "done_when": [
-        "The page names each field of the data file, `items`, `name`, `qty` and `tags`, each on a line that also gives its type as `list`, `string` or `integer`.",
+        "The page names each field of the data file on a line that gives the field's type after its name. `items` and `tags` are lists, `name` is a string and `qty` is an integer, written as `list`, `string` and `integer`.",
         "The page holds an example data file in a fenced code block marked `json`, and `list` run on that example exits with code 0 and prints at least one item."
       ],
       "after": [],

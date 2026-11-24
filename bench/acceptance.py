@@ -105,15 +105,42 @@ def error_line(tool, line, *args, db=None):
            f"{' '.join(args)}: standard error lacks {line!r}")
 
 
+def headings(lines):
+    """{line number: (level, title)} for the Markdown headings of both forms: '## Title', and
+    a title line underlined with '=' (level 1) or '-' (level 2)."""
+    found = {}
+    for number, line in enumerate(lines):
+        atx = re.match(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$", line)
+        if atx:
+            found[number] = (len(atx.group(1)), atx.group(2).strip())
+        elif number + 1 < len(lines) and line.strip() and not line.lstrip().startswith(
+                ("-", "*", "+", ">", "|", "`")) and number not in found \
+                and re.fullmatch(r" {0,3}(=+|-+)[ \t]*", lines[number + 1]):
+            found[number] = (1 if "=" in lines[number + 1] else 2, line.strip())
+    return found
+
+
 def section(text, heading):
-    """The lines under the line '## heading' (any letter case), up to the next '## ' line."""
-    lines, inside = [], False
-    for line in text.splitlines():
-        if line.startswith("## "):
-            inside = line[3:].strip().lower() == heading.lower()
-        elif inside:
-            lines.append(line)
-    return lines
+    """The lines under the heading whose title is heading (any letter case), in either form,
+    up to the next heading of the same or a higher level."""
+    lines = text.splitlines()
+    marks = headings(lines)
+    out, level, skip = [], None, set()
+    for number, line in enumerate(lines):
+        if number in skip:
+            continue
+        if number in marks:
+            found_level, title = marks[number]
+            if level is not None and found_level <= level:
+                break
+            if level is None and title.lower() == heading.lower():
+                level = found_level
+                if not re.match(r" {0,3}#", line):
+                    skip.add(number + 1)  # the underline of a setext heading
+                continue
+        if level is not None:
+            out.append(line)
+    return out
 
 
 def word(token, line, case=True):
@@ -179,6 +206,15 @@ def csv_export_file(tool):
                     ["tape", "3", ""], ["washer", "12", "small"]], f"the CSV rows are {rows}")
 
 
+@check("csv-export", "quoting")
+def csv_export_quoting(tool):
+    fixture(tool)
+    tool.lines("add", "nut, large", "2", "--tag", 'size "L"', "--tag", "metal")
+    tool.lines("export", "out.csv")
+    rows = read_csv(tool.folder / "out.csv")
+    expect(["nut, large", "2", 'metal;size "L"'] in rows, f"the quoted row is lost: {rows}")
+
+
 @check("csv-export", "message")
 def csv_export_message(tool):
     fixture(tool)
@@ -198,6 +234,8 @@ def low_stock_below(tool):
     fixture(tool)
     expect(tool.lines("report", "--below", "9") == ["bolt: 4", "tape: 3"],
            "report --below 9 is wrong")
+    expect(tool.lines("report", "--below", "10") == ["bolt: 4", "nut: 9", "tape: 3"],
+           "report --below 10 is not sorted by name")
 
 
 @check("low-stock", "none-below")
@@ -258,8 +296,9 @@ def csv_import_adds(tool):
 
 @check("csv-import", "message")
 def csv_import_message(tool):
-    tool.write("in.csv", "name,qty,tags\nbolt,6,steel\nrivet,2,\n")
-    expect(tool.lines("import", "in.csv") == ["imported 2 items"], "import printed otherwise")
+    tool.write("in.csv", "name,qty,tags\nbolt,6,steel\nrivet,2,\nbolt,1,\n")
+    expect(tool.lines("import", "in.csv") == ["imported 3 items"], "import printed otherwise")
+    expect(tool.lines("list") == ["bolt: 7 [steel]", "rivet: 2"], "a repeated name was lost")
 
 
 @check("csv-import", "round-trip")
@@ -287,27 +326,41 @@ def data_file(tool, items):
 def load_check_negative(tool):
     path = data_file(tool, [{"name": "bolt", "qty": 4, "tags": []},
                             {"name": "nut", "qty": -3, "tags": ["metal"]}])
-    for command in ("list", "report"):
-        error_line(tool, "error: item nut has a negative quantity", command, db=path)
+    for command in (["list"], ["report"], ["add", "bolt", "1"]):
+        error_line(tool, "error: item nut has a negative quantity", *command, db=path)
 
 
 @check("load-check", "empty-name")
 def load_check_empty_name(tool):
     path = data_file(tool, [{"name": "bolt", "qty": 4, "tags": []},
                             {"name": "", "qty": 1, "tags": []}])
-    for command in ("list", "report"):
-        error_line(tool, "error: an item has an empty name", command, db=path)
+    for command in (["list"], ["report"], ["add", "bolt", "1"]):
+        error_line(tool, "error: an item has an empty name", *command, db=path)
 
 
 # ---------------------------------------------------------------- format-doc
+
+TYPES = ("list", "string", "integer")
+
+
+def type_after(field, line):
+    """The first type word after each place the line names field, as a set."""
+    found = set()
+    for place in re.finditer(rf"(?<![\w-]){re.escape(field)}(?![\w-])", line):
+        rest = re.search(r"(?<![\w-])(list|string|integer)(?![\w-])", line[place.end():],
+                         re.IGNORECASE)
+        if rest:
+            found.add(rest.group(1).lower())
+    return found
+
 
 @check("format-doc", "fields")
 def format_doc_fields(tool):
     lines = tool.document("docs/data-format.md").splitlines()
     for field, kind in (("items", "list"), ("name", "string"), ("qty", "integer"),
                         ("tags", "list")):
-        expect(any(word(field, line) and word(kind, line, case=False) for line in lines),
-               f"no line names {field} with its type {kind}")
+        expect(any(kind in type_after(field, line) for line in lines),
+               f"no line gives {field} the type {kind} after its name")
 
 
 @check("format-doc", "example")

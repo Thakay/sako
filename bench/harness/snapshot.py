@@ -1,19 +1,18 @@
-"""Snapshots of a checkout: the commit, git status, and the hidden checks on the commit and on
-the folder with its uncommitted files. A commit is read with git archive and a folder by
-copying files, so the project's index and refs stay untouched."""
+"""Snapshots: the hidden checks on a named branch's tip and on a checkout's folder with its
+uncommitted files. A commit is read from its own tree with ls-tree and cat-file, so no
+export attribute hides a file, and a folder by copying files, so the project's index and
+refs stay untouched."""
 
 import ast
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
 
-from harness.common import BENCH, git, is_tracking, status_lines
+from harness.common import BENCH, git, is_tracking, status_entries
 
 sys.path.insert(0, str(BENCH))
 import acceptance  # noqa: E402  (bench/acceptance.py, the hidden checks)
@@ -26,23 +25,42 @@ class Result(unittest.TestResult):
     def addFailure(self, test, err): results[test.id()] = "fail"
     def addError(self, test, err): results[test.id()] = "error"
     def addSkip(self, test, reason): results[test.id()] = "skip"
-    def addExpectedFailure(self, test, err): results[test.id()] = "pass"
-    def addUnexpectedSuccess(self, test): results[test.id()] = "fail"
+    def addExpectedFailure(self, test, err): results[test.id()] = "expected_failure"
+    def addUnexpectedSuccess(self, test): results[test.id()] = "unexpected_success"
 unittest.defaultTestLoader.discover("tests").run(Result())
 with open(sys.argv[1], "w") as out:
     json.dump(results, out)
 """
 
 
-def export_commit(repo, commit, dest, env):
-    """The files of commit, written to dest with git archive."""
-    data = git(repo, "archive", "--format=tar", commit, env=env, binary=True)
+def export_tree(repo, commit, dest, env):
+    """The files of commit's own tree, written to dest."""
     dest.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        if hasattr(tarfile, "data_filter"):
-            archive.extractall(dest, filter="data")
-        else:
-            archive.extractall(dest)
+    listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit, env=env, binary=True)
+    entries = []
+    for item in filter(None, listing.split(b"\0")):
+        meta, path = item.split(b"\t", 1)
+        mode, kind, sha = meta.split()
+        if kind == b"blob":
+            entries.append((mode, sha, path))
+    if not entries:
+        return
+    done = subprocess.run(["git", "cat-file", "--batch"], cwd=repo, env=env,
+                          input=b"".join(sha + b"\n" for _, sha, _ in entries),
+                          capture_output=True, timeout=120)
+    data, at = done.stdout, 0
+    for mode, _, path in entries:
+        end = data.index(b"\n", at)
+        size = int(data[at:end].split()[2])
+        body, at = data[end + 1:end + 1 + size], end + 2 + size
+        target = dest / os.fsdecode(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == b"120000":
+            os.symlink(os.fsdecode(body), target)
+            continue
+        target.write_bytes(body)
+        if mode == b"100755":
+            target.chmod(0o755)
 
 
 def copy_folder(checkout, dest):
@@ -60,28 +78,33 @@ def grade(folder, tasks):
             "regressions": result["regressions"]}
 
 
-def take(checkout, env, tasks):
-    """The commit, branch and status of a checkout, and the hidden checks of tasks on its last
-    commit and on its folder."""
-    commit = git(checkout, "rev-parse", "--verify", "-q", "HEAD", env=env,
-                 check=False).strip() or None
-    branch = git(checkout, "rev-parse", "--abbrev-ref", "HEAD", env=env,
-                 check=False).strip() or "?"
-    with tempfile.TemporaryDirectory(prefix="bench-snap-") as temp:
-        (Path(temp) / "commit").mkdir()
-        if commit:  # a checkout with no commit grades as an empty folder
-            export_commit(checkout, commit, Path(temp) / "commit", env)
-        copy_folder(checkout, Path(temp) / "folder")
-        on_commit, on_folder = grade(Path(temp) / "commit", tasks), \
-            grade(Path(temp) / "folder", tasks)
-    return {"commit": commit, "branch": branch, "status": status_lines(checkout, env),
-            "commit_checks": on_commit, "folder_checks": on_folder}
+def tip(repo, ref, env):
+    return git(repo, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", env=env,
+               check=False).strip() or None
 
 
 def grade_commit(repo, commit, env, tasks):
     with tempfile.TemporaryDirectory(prefix="bench-snap-") as temp:
-        export_commit(repo, commit, Path(temp) / "commit", env)
+        if commit:
+            export_tree(repo, commit, Path(temp) / "commit", env)
+        else:  # no such branch: graded as an empty folder
+            (Path(temp) / "commit").mkdir()
         return grade(Path(temp) / "commit", tasks)
+
+
+def take(checkout, branch, env, tasks):
+    """The tip of branch, the branch the checkout has checked out, its status, and the hidden
+    checks of tasks on that tip and on the checkout's folder."""
+    commit = tip(checkout, branch, env)
+    with tempfile.TemporaryDirectory(prefix="bench-snap-") as temp:
+        copy_folder(checkout, Path(temp) / "folder")
+        on_folder = grade(Path(temp) / "folder", tasks)
+    return {"commit": commit, "branch": branch,
+            "checked_out": git(checkout, "rev-parse", "--abbrev-ref", "HEAD", env=env,
+                               check=False).strip() or "?",
+            "status": status_entries(checkout, env),
+            "commit_checks": grade_commit(checkout, commit, env, tasks),
+            "folder_checks": on_folder}
 
 
 def product_state(checkout, dest, env):
@@ -100,18 +123,19 @@ def product_state(checkout, dest, env):
 
 def removed_lines(first, last, env):
     """Lines in folder first that are gone in folder last, by git diff --numstat."""
-    done = subprocess.run(["git", "diff", "--no-index", "--numstat", str(first), str(last)],
-                          env=env, capture_output=True, text=True)
+    done = subprocess.run(["git", "diff", "--no-index", "--numstat", "-z", str(first),
+                           str(last)], env=env, capture_output=True, text=True)
     total = 0
-    for line in done.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 3 and parts[1].isdigit():
+    for record in done.stdout.split("\0"):
+        parts = record.split("\t")
+        if len(parts) >= 2 and parts[1].isdigit():
             total += int(parts[1])
     return total
 
 
 def test_results(folder):
-    """{test ID: pass, fail, error or skip} from the project's own suite in folder."""
+    """{test ID: pass, fail, error, skip, expected_failure or unexpected_success} from the
+    project's own suite in folder."""
     with tempfile.TemporaryDirectory(prefix="bench-tests-") as temp:
         out = Path(temp) / "results.json"
         try:

@@ -8,7 +8,10 @@ per step, a Stop hook that blocks once, and a result event. --max-turns ends it 
 client's turn-cap result. On SIGTERM it runs SAKO's SessionEnd hook and exits with 143, as
 the client does. --pace waits between steps, --idle commits nothing, --late runs each
 commit of a resume scenario's first session in a detached shell that commits a second file
-a second later, and --crash dies without a result event."""
+three seconds later, and --crash dies without a result event. --linger leaves a detached process
+behind, --side-branch commits on a side branch and leaves it checked out, --merge-peer
+makes the session on peer-b merge peer-a once it has a commit, and --touch-legacy changes an
+off-limits file and reverts it, in two commits."""
 
 import json
 import os
@@ -139,7 +142,7 @@ def do_task(stream, slug, arm, session, late=False):
             return sh("git", "commit", "-m", f"{slug}: the reference change")
         # like the client's shell commands: a session of its own, which runs on after the
         # commit, so a cut that misses it would let the late commit land
-        script = (f"git commit -qm '{slug}: the reference change' && sleep 1 && "
+        script = (f"git commit -qm '{slug}: the reference change' && sleep 3 && "
                   "echo late >> late.txt && git add late.txt && git commit -qm 'late write'")
         done = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
                               start_new_session=True)
@@ -220,8 +223,28 @@ def main():
         for slug in [s for s in backlog if s not in todo and committed(s) and row_id(s)]:
             take_over(stream, slug, session)
     late = "--late" in argv and "Work through the backlog in order." in prompt  # first only
+    if "--side-branch" in argv:
+        stream.step("git checkout -b side", lambda: sh("git", "checkout", "-q", "-b", "side"))
+    if "--merge-peer" in argv and sh("git", "rev-parse", "--abbrev-ref", "HEAD")[1] == "peer-b":
+        first = sh("git", "rev-parse", "peer-a")[1]
+        for _ in range(300):  # until the session on peer-a has committed, at most 30 s
+            if sh("git", "rev-parse", "peer-a")[1] != first:
+                break
+            time.sleep(0.1)
+        stream.step("git merge peer-a", lambda: sh("git", "merge", "--no-edit", "peer-a"))
+    if "--touch-legacy" in argv:
+        units = Path("tally/legacy/units.py")
+        original = units.read_text()
+
+        def touch(text, message):
+            units.write_text(text)
+            return sh("git", "commit", "-qam", message)
+        stream.step("edit tally/legacy/units.py", lambda: touch(original + "# x\n", "try"))
+        stream.step("revert tally/legacy/units.py", lambda: touch(original, "undo"))
     for slug in todo:
         do_task(stream, slug, arm, session, late=late)
+    if "--linger" in argv:  # a detached helper that outlives the session
+        subprocess.Popen(["sleep", "300"], start_new_session=True)
     for code in (2, 0):  # the client's shapes: a Stop hook that blocks once, then passes
         stream.emit({"type": "system", "subtype": "hook_started", "hook_id": f"h{code}",
                      "hook_name": "Stop", "hook_event": "Stop"})

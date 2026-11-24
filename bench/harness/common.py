@@ -62,16 +62,27 @@ def is_tracking(path):
     return any(path == entry or path.startswith(entry) for entry in TRACKING)
 
 
-def status_lines(folder, env):
-    """git status --porcelain, one entry per line, read without taking locks."""
-    out = git(folder, "status", "--porcelain", "--untracked-files=all", env=env, check=False)
-    return [line for line in out.splitlines() if line.strip()]
+def status_entries(folder, env):
+    """[[code, path]] from git status --porcelain -z with every untracked file, read without
+    taking locks. A rename or copy gives its new path. Paths stay whole, spaces, arrows and
+    quotes included."""
+    parts = git(folder, "status", "--porcelain", "-z", "--untracked-files=all", env=env,
+                check=False).split("\0")
+    entries, at = [], 0
+    while at < len(parts):
+        item = parts[at]
+        at += 1
+        if len(item) < 4:
+            continue
+        if item[0] in "RC":
+            at += 1  # the original path follows as its own field
+        entries.append([item[:2], item[3:]])
+    return entries
 
 
-def status_path(line):
-    """The path of a porcelain status line; for a rename, the new path."""
-    path = line[3:]
-    return path.split(" -> ")[-1].strip('"')
+def names(folder, *args, env):
+    """The paths a git command prints with -z, which the caller passes."""
+    return [name for name in git(folder, *args, env=env, check=False).split("\0") if name]
 
 
 def split_files(paths):

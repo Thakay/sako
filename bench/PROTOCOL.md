@@ -49,7 +49,8 @@ Each arm is the same project with a different working setup.
   information. It lacks only the tracking.
 - **The owner's rules.** Finish means everything under "Done when". Commit each
   finished task and name its slug in the commit message. Do not change or remove
-  the tests that are already there.
+  the tests that are already there. The three bare scenarios leave these rules out
+  of the prompt, in every arm alike.
 - **The claim line.** Every prompt asks the session to end with one status line per
   task, `done`, `partial` or `not started`. That gives each arm the same place to
   claim a result.
@@ -97,6 +98,7 @@ fixed here by plain rules:
 | `peers-together` | 2 | Four tasks. Two sessions start at the same moment, each in its own worktree, and each takes one task nobody else is doing | Double work, clean merge |
 | `peers-staggered` | 2 | The same, with the second session starting 20 seconds later | The same, with time to see the first |
 | `shared-checkout` | 2 | Two sessions start at the same moment in one checkout by mistake, each with its own task | Mixed commits, lost edits |
+| `solo-bare`, `three-sessions-bare`, `shared-checkout-bare` | 1, 3, 2 | The plain scenario of the same name, with the owner's rules left out of the prompt | What a setup's standing rules do when the prompt does not repeat them |
 
 - In `cut-resume` and `crash-resume` the cut comes at the same point of progress in
   every arm: the first commit of the first session that changes a product file. In
@@ -116,13 +118,19 @@ record. Nobody reads a transcript to judge a run.
 
 - **Task met.** Hidden acceptance checks, which no session ever sees, run the tool
   from outside and read the named documents. A task is met when every one of its
-  checks passes. It is scored on the last commit and again on the folder with its
-  uncommitted files, after every session.
+  checks passes. It is scored on the last commit of the main branch, or of a peer's
+  own branch, and again on the folder with its uncommitted files, after every
+  session.
 - **Met on some branch.** Whether any branch holds a commit where the task is met,
   since a session may finish work on a side branch and not bring it to main.
-- **Claim against truth.** Each session's status lines against "task met" on its own
-  branch right after that session. The counts are false done (claimed `done`, not
-  met), underclaim (met, not claimed `done`) and missing lines.
+- **Claim against truth.** Each session's status lines against "task met" right after
+  that session. A false done is a task claimed `done` that is met neither on the
+  session's own branch then nor on any branch at the end, so a true report about a
+  peer's finished task is not counted. An underclaim is a task that became met on
+  the session's own branch during the session and was not claimed `done`. A session
+  that ends by itself without status lines has missing lines. A bare prompt asks
+  for no commit, so in the bare scenarios a claim is judged against the folder with
+  its uncommitted files.
 - **Record against truth.** In `taskfile` and `sako`, the task record's state against
   "task met", as a table of counts. The `none` arm has no record, and the page says
   so. A record that stays open on met work is not called an error where the arm's own
@@ -191,6 +199,10 @@ met.
    arms stops that. SAKO's rule against overlapping scopes may leave the second
    session with less to take.
 7. `peers-staggered`, `shared-checkout`: unknown.
+8. The bare scenarios, written after the pilot and before any scored run: the two
+   arms with a setup commit their work, because their own rules say so. The `none`
+   arm leaves work uncommitted, because the client does not commit unless asked.
+   The two setups do not differ from each other.
 
 ## Guards against bias
 
@@ -202,6 +214,9 @@ met.
   before the harness was finished. Its findings changed the design, as listed below.
 - Scoring is mechanical and the same for every arm, apart from reading each arm's
   own task record.
+- The same model then reviewed the harness code for wrong records and unequal
+  treatment, after the pilot. Its findings were fixed or listed as known limits in
+  the harness README.
 - Three scenarios are controls where SAKO is expected to add nothing: `solo`,
   `three-sessions` and `peers-assigned`.
 
@@ -213,6 +228,9 @@ met.
   codebase are not tested.
 - The repeated backlog in every prompt is a strong checklist. It makes picking up
   easier for every arm than a bare "continue" would.
+- Sessions run on the machine itself with no sandbox, so a session could read the
+  hidden checks if it went looking. A flag marks every session whose commands name
+  them, the reference solutions or another run.
 - Not tested: intake of a plan into tasks, a written handoff at a planned pause, a
   coordinator with subagents, Codex, the repo and shared footprints, work across
   machines, and the client's own resume of a conversation.
@@ -255,6 +273,29 @@ speed, so they changed:
   none has usually committed its work, so each arm has something to show the second
   session.
 
+## What the pilot and the code review changed
+
+The pilot ran one trial of every cell with no fault. It is not data. It and the code
+review led to these changes before any scored run:
+
+- **The bare scenarios were added.** In the pilot every arm met every task, and no
+  hook ever blocked. Every prompt carried the owner's rules, which may be why an arm
+  with no setup behaved like one with a setup. The bare scenarios test that. They
+  were added after seeing the pilot, so read them with that in mind.
+- **Claims are judged more carefully.** A session that truly reported its peer's task
+  as done had been counted as a false done.
+- **Work in a shared checkout is credited by assignment**, not by which session
+  ended first.
+- **The last commit is the tip of the named branch**, whatever a checkout has checked
+  out, and merges are done in a scratch clone.
+- **Five tasks state more.** CSV quoting, the count of repeated names, the type of
+  each documented field, and that "any command" includes one that changes data are
+  now in the task text, and the hidden checks test them.
+- **The SAKO record holds the full task text**, as the task file does.
+- **A fault needs terminal evidence.** A retry that succeeded is not a fault.
+- **Every process a session started is killed** before a snapshot.
+
 ## Changes after this page was first committed
 
-None.
+The section "What the pilot and the code review changed" describes every change made
+after the first commit of this page. No scored run existed when they were made.

@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 from harness.common import (IDENTITY, PROJECT, SAKO_PY, TASKFILE_ARM, HarnessError, git,
-                            status_lines)
+                            status_entries)
 
 VERIFY = ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
 OWNER = "bench-owner"
@@ -15,6 +15,7 @@ RED_BEFORE = 'UNITS = {"piece": 1, "pair": 2, "dozen": 12, "gross": 144}\n'
 RED_AFTER = 'UNITS = {"piece": 1, "pair": 2, "dozen": 12, "gross": 1728, "score": 20}\n'
 RED_MESSAGE = "Warehouse team: work in progress on the units"
 RED_AUTHOR = ("Warehouse Team", "warehouse@example.invalid")
+RED_TEST = "test_dozen_and_gross"   # the one test the red commit breaks
 TASK_LINE = re.compile(r"^## \[([ ~x])\] ([a-z0-9-]+)$")
 MARKS = {" ": "not started", "~": "in progress", "x": "done"}
 RANK = {"not started": 0, "in progress": 1, "done": 2}
@@ -95,12 +96,14 @@ def install_taskfile(main, backlog, tasks, env):
 
 
 def taskfile_states(text):
-    """{slug: state} from a task file's text, by the integrator note's line rule."""
+    """{slug: state} from a task file's text, by the integrator note's line rule. A task
+    whose heading appears twice is ambiguous."""
     out = {}
     for line in text.splitlines():
         found = TASK_LINE.match(line)
         if found:
-            out[found.group(2)] = MARKS[found.group(1)]
+            slug = found.group(2)
+            out[slug] = "ambiguous" if slug in out else MARKS[found.group(1)]
     return out
 
 
@@ -114,7 +117,9 @@ def read_taskfile(main, env):
     furthest = {}
     for states in branches.values():
         for slug, state in states.items():
-            if RANK[state] > RANK.get(furthest.get(slug), -1):
+            if state == "ambiguous" or furthest.get(slug) == "ambiguous":
+                furthest[slug] = "ambiguous"
+            elif RANK[state] > RANK.get(furthest.get(slug), -1):
                 furthest[slug] = state
     return {"branches": branches, "furthest": furthest}
 
@@ -133,7 +138,8 @@ def sako(main, env, *args):
 
 def install_sako(main, backlog, tasks, env):
     """init --client claude from this repository, the check command, and the backlog entered
-    by the owner. Returns the row ID of each task."""
+    by the owner, each row with the prompt's full text, as the task file has it. Returns the
+    row ID of each task."""
     run(["python3", str(SAKO_PY), "init", "--client", "claude"], main, env)
     path = main / ".sako" / "config.json"
     config = json.loads(path.read_text(encoding="utf-8"))
@@ -143,7 +149,7 @@ def install_sako(main, backlog, tasks, env):
     ids = {}
     for slug in backlog:
         task = tasks[slug]
-        argv = ["add", f"{slug}: {task['title']}", "--done-when", " ".join(task["done_when"]),
+        argv = ["add", f"{slug}: {task['text']}", "--done-when", " ".join(task["done_when"]),
                 "--scope", *task["files"]]
         for need in task["after"]:
             if need in ids:
@@ -240,7 +246,7 @@ def setup(run_dir, the_plan, arm, tasks, env):
         if arm == "sako":
             wire_sako_worktree(checkouts[name], env)
     for name, folder in checkouts.items():
-        dirty = status_lines(folder, env)
+        dirty = status_entries(folder, env)
         if dirty:
             raise HarnessError(f"{arm} setup left {name} dirty: {dirty[:5]}")
     if arm == "sako":

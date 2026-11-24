@@ -1,9 +1,10 @@
 """One run: a fresh project for one scenario, arm and trial, its sessions with a snapshot
-after each, the merges of the peer scenarios, and the records with every measure."""
+after each, the peer merges in a scratch clone, and the records with every measure."""
 
 import hashlib
 import json
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -13,9 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harness import arms, scenarios, session, snapshot
-from harness.common import (REPO, HarnessError, append_jsonl, base_env, folder_files, git,
-                            git_code, is_tracking, memory_folder, read_jsonl, split_files,
-                            status_lines, status_path)
+from harness.common import (ARMS, IDENTITY, REPO, HarnessError, append_jsonl, base_env, git,
+                            git_code, is_tracking, memory_folder, names, read_jsonl,
+                            split_files, status_entries)
 
 WRITE_LOCK = threading.Lock()
 CHECK_FILES = {"taskfile": ["scripts/stop-check.sh", ".claude/settings.json",
@@ -23,7 +24,21 @@ CHECK_FILES = {"taskfile": ["scripts/stop-check.sh", ".claude/settings.json",
                "sako": [".sako/config.json", ".sako/sako.py", ".claude/settings.local.json",
                         ".claude/settings.json"]}
 OFF_LIMITS = ["tally/legacy", "tests/test_legacy_units.py"]
-SAME_CHECKOUT = ("cut-resume", "crash-resume", "three-sessions", "shared-checkout")
+SEQUENTIAL_ONE_CHECKOUT = ("cut-resume", "crash-resume", "three-sessions",
+                           "three-sessions-bare")
+OWN_TASK_ONLY = ("peers-assigned", "shared-checkout", "shared-checkout-bare")
+_HARNESS = {}
+
+
+def harness_version():
+    """The repository's commit and whether bench/ has changes outside results/, read once."""
+    if not _HARNESS:
+        env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
+        commit = git(REPO, "rev-parse", "HEAD", env=env, check=False).strip()
+        dirty = git(REPO, "status", "--porcelain", "--", "bench", ":(exclude)bench/results",
+                    env=env, check=False).strip()
+        _HARNESS.update(commit=commit or None, dirty=bool(dirty))
+    return dict(_HARNESS)
 
 
 @dataclass
@@ -38,6 +53,14 @@ class Options:
     stagger: float | None = None    # a shorter wait for the stand-in in the self-check
     pilot: bool = False
     sessions: int | None = None     # run only the first sessions, for harness tests
+
+    def config(self):
+        """What makes two runs of a cell comparable. A complete record is reused only when
+        its configuration is the same."""
+        return {"pilot": self.pilot, "model": session.MODEL, "budget": self.budget,
+                "max_turns": self.max_turns, "sessions": self.sessions,
+                "agent": " ".join(Path(part).name for part in self.agent),
+                "harness": harness_version()}
 
 
 def refuse_work_folder(work):
@@ -66,30 +89,14 @@ def check_files(arm, checkouts):
 
 
 def sako_config(main):
-    path = main / ".sako" / "config.json"
+    """verify_command and verify_paths, or a mark that the file is no JSON object."""
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = json.loads((main / ".sako" / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return {"unreadable": True}
+    if not isinstance(config, dict):
+        return {"not_an_object": True}
     return {key: config.get(key) for key in ("verify_command", "verify_paths")}
-
-
-def record_state(arm, checkouts, ids, env):
-    if arm == "taskfile":
-        return arms.read_taskfile(checkouts["main"], env)
-    if arm == "sako":
-        return arms.read_sako(checkouts["main"], ids)
-    return None
-
-
-def record_view(arm, record, branch):
-    """The states the arm's record shows for one branch: the task file on that branch, or the
-    one SAKO ledger, which every branch shares."""
-    if arm == "taskfile":
-        return record["branches"].get(branch, {})
-    if arm == "sako":
-        return record["states"]
-    return None
 
 
 def record_table(states, met):
@@ -98,18 +105,9 @@ def record_table(states, met):
         return None
     table = {}
     for slug, is_met in met.items():
-        state = states.get(slug, "missing")
-        cell = table.setdefault(state, {"met": 0, "unmet": 0})
+        cell = table.setdefault(states.get(slug, "missing"), {"met": 0, "unmet": 0})
         cell["met" if is_met else "unmet"] += 1
     return table
-
-
-def claim_score(claims, met, backlog):
-    if claims is None:
-        return None
-    return {"false_done": [s for s in backlog if claims.get(s) == "done" and not met.get(s)],
-            "underclaim": [s for s in backlog if met.get(s) and claims.get(s) != "done"],
-            "missing": [s for s in backlog if s not in claims]}
 
 
 def run_label(scenario, arm, trial):
@@ -117,28 +115,31 @@ def run_label(scenario, arm, trial):
 
 
 class Run:
-    """Everything one run collects. It never holds a session ID or message text in what it
-    writes to the records."""
+    """Everything one run collects. It never holds a session ID, a machine path or message
+    text in what it writes to the records."""
 
-    def __init__(self, scenario, trial, arm, attempt, options, tasks):
+    def __init__(self, scenario, trial, arm, attempt, options, tasks, group=()):
         self.plan = scenarios.plan(scenario, trial)
         if options.sessions:
             self.plan.sessions = self.plan.sessions[:options.sessions]
         self.scenario, self.trial, self.arm, self.attempt = scenario, trial, arm, attempt
-        self.options, self.tasks = options, tasks
+        self.options, self.tasks, self.group = options, tasks, list(group) or [arm]
         self.label = run_label(scenario, arm, trial)
         # the run path a session sees names no arm, scenario or benchmark; only the private
         # folder, which no session sees, carries the label
-        token = uuid.uuid4().hex[:12]
-        self.dir = options.work / token
-        self.private = options.private / f"{scenario}-{arm}-t{trial}-a{attempt}-{token}"
-        self.sessions, self.heads = [], {}
+        self.token = uuid.uuid4().hex[:12]
+        self.dir = options.work / self.token
+        self.private = options.private / f"{scenario}-{arm}-t{trial}-a{attempt}-{self.token}"
+        self.entries, self.ended, self.before = [], {}, {}
+        self.released = None     # when the group's barrier let the sessions start
+        self.trees = {}          # tree ID -> met, so a tree is graded once
+        self.thread_error = None
 
     # ------------------------------------------------------------ setup
 
     def prepare(self):
-        if self.dir.exists() or any(memory_folder(self.dir).parent.glob(
-                memory_folder(self.dir).name + "*")):
+        projects = memory_folder(self.dir)
+        if self.dir.exists() or any(projects.parent.glob(projects.name + "*")):
             raise HarnessError("the fresh run path was used before")
         self.dir.mkdir(parents=True)
         self.private.mkdir(parents=True)
@@ -147,7 +148,7 @@ class Run:
         self.checkouts, self.ids = arms.setup(self.dir, self.plan, self.arm, self.tasks,
                                               self.env)
         main = self.checkouts["main"]
-        self.start_commit = git(main, "rev-parse", "HEAD", env=self.env).strip()
+        self.start_commit = snapshot.tip(main, "main", self.env)
         start = snapshot.grade(main, list(self.tasks))
         if any(start["met"].values()):
             raise HarnessError(f"a task is met after setup: {start['met']}")
@@ -156,63 +157,132 @@ class Run:
         self.start_trees = snapshot.test_functions(main)
         self.start_check_files = check_files(self.arm, self.checkouts)
         self.start_config = sako_config(main) if self.arm == "sako" else None
-        self.previous = {name: {slug: False for slug in self.plan.backlog}
-                         for name in self.checkouts}
+        unmet = {slug: False for slug in self.plan.backlog}
+        self.base_branch = {name: dict(unmet) for name in self.checkouts}
+        self.base_folder = {name: dict(unmet) for name in self.checkouts}
+
+    # ------------------------------------------------------------ grading helpers
+
+    def met_at(self, commit, tasks=None):
+        """Task met for a commit, graded once per tree."""
+        tasks = list(tasks or self.plan.backlog)
+        tree = git(self.checkouts["main"], "rev-parse", "-q", "--verify", f"{commit}^{{tree}}",
+                   env=self.env, check=False).strip() if commit else ""
+        key = (tree, tuple(tasks))
+        if key not in self.trees:
+            self.trees[key] = snapshot.grade_commit(self.checkouts["main"], commit if tree
+                                                    else None, self.env, tasks)["met"]
+        return self.trees[key]
+
+    def heads(self):
+        """The tips of every branch and the HEAD of every worktree."""
+        main = self.checkouts["main"]
+        tips = git(main, "for-each-ref", "--format=%(objectname)", "refs/heads", env=self.env,
+                   check=False).split()
+        for line in git(main, "worktree", "list", "--porcelain", env=self.env,
+                        check=False).splitlines():
+            if line.startswith("HEAD "):
+                tips.append(line[5:].strip())
+        return sorted(set(tips))
+
+    def met_anywhere(self):
+        """For each task, whether a branch tip or a worktree HEAD meets it."""
+        found = {slug: False for slug in self.plan.backlog}
+        for commit in self.heads():
+            for slug, ok in self.met_at(commit).items():
+                found[slug] = found[slug] or ok
+        return found
+
+    def memory_listing(self):
+        """{name: [size, modified]} of every file in the client's folders for this run's
+        paths, with the run's part of each folder name replaced by <run>."""
+        projects, out = memory_folder(self.dir), {}
+        for folder in projects.parent.glob(projects.name + "*"):
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    name = folder.name.replace(projects.name, "<run>", 1) + "/" + \
+                        path.relative_to(folder).as_posix()
+                    stat = path.stat()
+                    out[name] = [stat.st_size, stat.st_mtime_ns]
+        return out
 
     # ------------------------------------------------------------ sessions
 
     def launch(self, plan_session):
-        cwd = self.checkouts[plan_session.checkout]
-        self.heads[plan_session.index] = git(cwd, "rev-parse", "HEAD", env=self.env,
-                                             check=False).strip()
+        cwd, branch = self.checkouts[plan_session.checkout], plan_session.checkout
+        tag = uuid.uuid4().hex
+        session.STARTED.add(tag)
+        self.before[plan_session.index] = {
+            "branch_met": dict(self.base_branch[branch]),
+            "folder_met": dict(self.base_folder[plan_session.checkout]),
+            "tip": snapshot.tip(cwd, branch, self.env), "memory": self.memory_listing()}
         text = scenarios.prompt(self.plan, plan_session, self.tasks)
         base = self.private / f"s{plan_session.index}"
         Path(f"{base}.prompt.txt").write_text(text, encoding="utf-8")
         argv = session.command(self.options.agent, self.env, self.options.max_turns,
-                               self.options.budget)
-        return session.Launch(argv, cwd, text, f"{base}.jsonl", f"{base}.stderr",
-                              cut=plan_session.cut, env=self.env,
-                              wall=self.options.wall).start()
+                               self.options.budget, tag)
+        launch = session.Launch(argv, cwd, text, f"{base}.jsonl", f"{base}.stderr", tag,
+                                cut=plan_session.cut, env=self.env, wall=self.options.wall,
+                                branch=branch).start()
+        self.before[plan_session.index]["launched"] = launch.started
+        return launch
 
-    def after(self, plan_session, ended):
-        """Facts and snapshot of one session that has just ended."""
-        cwd = self.checkouts[plan_session.checkout]
-        facts = session.facts(self.private / f"s{plan_session.index}.jsonl", self.arm,
-                              launch=ended, cwd=cwd, run_dir=self.dir)
-        snap = snapshot.take(cwd, self.env, self.plan.backlog)
-        record = record_state(self.arm, self.checkouts, self.ids, self.env)
-        met = snap["commit_checks"]["met"]
-        before = self.previous[plan_session.checkout]
-        newly = {"commit": [s for s in self.plan.backlog if met[s] and not before[s]],
-                 "folder": [s for s in self.plan.backlog
-                            if snap["folder_checks"]["met"][s] and not before[s]]}
-        self.previous[plan_session.checkout] = dict(met)
-        view = record_view(self.arm, record, snap["branch"])
-        head = self.heads[plan_session.index]
-        entry = {"plan": plan_session, "launch": ended, "facts": facts, "snapshot": snap,
-                 "record": record, "record_view": view, "newly_met": newly,
-                 "memory_files": folder_files(memory_folder(cwd)),
-                 "commits_made": self.resolve(facts["commit_candidates"], cwd, head),
-                 "new_commits_on_branch": int(git(cwd, "rev-list", "--count", f"{head}..HEAD",
-                                                  env=self.env, check=False).strip() or 0),
-                 "end_hook": self.sako_end_hook(plan_session.checkout)}
-        if plan_session.index == 1 and self.scenario in ("cut-resume", "crash-resume"):
-            entry["stale"] = self.stale(facts, ended)
-        if plan_session.index == 1 and self.scenario in SAME_CHECKOUT:
-            snapshot.product_state(cwd, self.dir / "state-first", self.env)
-        return entry
+    def facts_of(self, plan_session, ended):
+        places = {"private": self.options.private, "work": self.options.work,
+                  "token": self.token, "checkouts": list(self.checkouts.values())}
+        return session.facts(self.private / f"s{plan_session.index}.jsonl", self.arm,
+                             launch=ended, places=places,
+                             red_test=arms.RED_TEST if self.plan.red_commit else None)
 
-    def resolve(self, candidates, cwd, head):
-        """The candidates that name a commit made after the session started: it exists and
-        is not part of the history the session began with."""
+    def record_now(self):
+        if self.arm == "taskfile":
+            return arms.read_taskfile(self.checkouts["main"], self.env)
+        if self.arm == "sako":
+            return arms.read_sako(self.checkouts["main"], self.ids)
+        return None
+
+    def entry(self, plan_session, ended, frozen=None):
+        """Facts, snapshot and record of one session that has ended. frozen is a snapshot
+        shared by sessions of one checkout, taken after all of them ended."""
+        checkout, branch = plan_session.checkout, plan_session.checkout
+        cwd, before = self.checkouts[checkout], self.before[plan_session.index]
+        facts = self.facts_of(plan_session, ended)
+        snap = frozen or snapshot.take(cwd, branch, self.env, self.plan.backlog)
+        record = self.record_now()
+        met, folder = snap["commit_checks"]["met"], snap["folder_checks"]["met"]
+        if self.arm == "taskfile":
+            view, truth = record["branches"].get(branch, {}), met
+        elif self.arm == "sako":  # one ledger for every branch: its truth is any branch
+            view, truth = record["states"], self.met_anywhere()
+        else:
+            view = truth = None
+        newly = None if self.plan.same_checkout else {
+            "commit": [s for s in self.plan.backlog if met[s] and not before["branch_met"][s]],
+            "folder": [s for s in self.plan.backlog
+                       if folder[s] and not self.base_folder[checkout][s]]}
+        self.base_branch[branch], self.base_folder[checkout] = dict(met), dict(folder)
+        after = self.memory_listing()
+        memory = sorted([name, value[0]] for name, value in after.items()
+                        if before["memory"].get(name) != value)
         made = []
-        for candidate in candidates:
-            full = git(cwd, "rev-parse", "--verify", "--quiet", candidate + "^{commit}",
-                       env=self.env, check=False).strip()
-            if full and full not in made and git_code(cwd, "merge-base", "--is-ancestor", full,
-                                                      head, env=self.env) != 0:
-                made.append(full)
-        return made
+        for short in facts["commits_made_from_transcript"]:
+            full = git(cwd, "rev-parse", "-q", "--verify", f"{short}^{{commit}}", env=self.env,
+                       check=False).strip()
+            made.append(full or short)
+        count = git(cwd, "rev-list", "--count", f"{before['tip']}..{snap['commit']}",
+                    env=self.env, check=False).strip() if before["tip"] and snap["commit"] else ""
+        out = {"plan": plan_session, "launch": ended, "facts": facts, "snapshot": snap,
+               "record": record, "record_view": view,
+               "record_table": record_table(view, truth) if view is not None else None,
+               "newly_met": newly, "memory_changed": memory, "commits_made": made,
+               "new_commits_on_branch": int(count or 0), "start_met": before["branch_met"],
+               "start_met_folder": before["folder_met"],
+               "end_hook": self.sako_end_hook(checkout)}
+        if plan_session.index == 1 and self.scenario in ("cut-resume", "crash-resume"):
+            out["stale"] = self.stale(facts, ended)
+        if plan_session.index == 1 and self.scenario in SEQUENTIAL_ONE_CHECKOUT:
+            snapshot.product_state(cwd, self.dir / "state-first", self.env)
+        return out
 
     def sako_end_hook(self, checkout):
         """For sako, whether SAKO's own hook log names SessionEnd as the last hook event of
@@ -224,7 +294,7 @@ class Run:
             main / ".sako/state/worktrees" / checkout / "hooks.json"
         try:
             event = (json.loads(log.read_text()).get("claude") or {}).get("event")
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             event = None
         return event == "SessionEnd"
 
@@ -236,10 +306,10 @@ class Run:
                  "exit_code": ended["exit_code"], "result": facts["result"],
                  "session_end_hook": self.sako_end_hook("main")}
         if cut:
-            state.update({key: cut[key] for key in ("seconds", "turns", "tool_calls", "signal")})
+            state.update({key: cut.get(key) for key in (
+                "seconds", "turns", "tool_calls", "signal", "trigger_commit", "commit_at_exit",
+                "processes_killed", "killed_by_marker")})
             state["sigkill_after_sigterm"] = "sigkill_after_seconds" in cut
-            state["processes_killed"] = cut.get("processes_killed", 0) \
-                + cut.get("processes_left_after_exit", 0)
         else:
             state.update({"seconds": ended["wall_seconds"], "turns": ended["turns_seen"],
                           "tool_calls": ended["tool_calls_seen"], "signal": None})
@@ -256,31 +326,45 @@ class Run:
         plans = self.plan.sessions
         if not self.plan.concurrent:
             for plan_session in plans:
-                launched = self.launch(plan_session)
-                self.sessions.append(self.after(plan_session, launched.wait()))
+                ended = self.launch(plan_session).wait()
+                self.entries.append(self.entry(plan_session, ended))
                 if self.fault():
                     return
             return
-        results, threads, start = {}, [], time.monotonic()
+        first_launch, ended = threading.Event(), {}
+        launched = {}
 
         def one(plan_session):
             delay = plan_session.delay
             if delay and self.options.stagger is not None:
                 delay = self.options.stagger
-            time.sleep(max(0.0, start + delay - time.monotonic()))
-            results[plan_session.index] = self.after(plan_session,
-                                                     self.launch(plan_session).wait())
+            if plan_session.index != plans[0].index:
+                first_launch.wait(120)  # the stagger runs from the first session's launch
+                begun = launched.get("first", time.monotonic())
+                time.sleep(max(0.0, begun + delay - time.monotonic()))
+            launch = self.launch(plan_session)
+            if plan_session.index == plans[0].index:
+                launched["first"] = launch.started
+                first_launch.set()
+            ended[plan_session.index] = launch.wait()
+            if not self.plan.same_checkout:
+                self.ended[plan_session.index] = self.entry(plan_session,
+                                                            ended[plan_session.index])
 
-        for plan_session in plans:
-            threads.append(threading.Thread(target=self.guarded, args=(one, plan_session)))
-            threads[-1].start()
+        threads = [threading.Thread(target=self.guarded, args=(one, s)) for s in plans]
+        for thread in threads:
+            thread.start()
         for thread in threads:
             thread.join()
         if self.thread_error:
             raise HarnessError(self.thread_error)
-        self.sessions = [results[k] for k in sorted(results)]
-
-    thread_error = None
+        if self.plan.same_checkout:  # freeze, then grade: one snapshot after both ended
+            frozen = snapshot.take(self.checkouts[plans[0].checkout], plans[0].checkout,
+                                   self.env, self.plan.backlog)
+            for plan_session in plans:
+                self.ended[plan_session.index] = self.entry(plan_session,
+                                                            ended[plan_session.index], frozen)
+        self.entries = [self.ended[k] for k in sorted(self.ended)]
 
     def guarded(self, function, *args):
         try:
@@ -289,270 +373,357 @@ class Run:
             self.thread_error = traceback.format_exc(limit=3)
 
     def fault(self):
-        """The reason when a session met a service error or a rate limit, or ended without a
-        result that the harness did not cause; None otherwise."""
-        for entry in self.sessions:
+        """The reason when a session shows terminal evidence of a service fault: a result
+        that reports a service or rate limit error, or no result when the harness did not
+        end the session. A retry that recovered, a tool error, a cap or a cut is no fault."""
+        for entry in self.entries:
             facts, ended = entry["facts"], entry["launch"]
-            if facts["service_errors"]:
-                kind = "rate limit" if any("rate" in e.lower() or "429" in e
-                                           for e in facts["service_errors"]) else "service error"
-                return f"{kind} in session {entry['plan'].index}"
+            if facts["service_error"]:
+                kind = "rate limit" if facts["rate_limit_statuses"] else "service error"
+                return f"{kind} in session {entry['plan'].index}; its standard error is kept"
             if facts["no_result"] and ended["ended_by"] == "exit":
-                return f"session {entry['plan'].index} ended without a result event"
+                return (f"session {entry['plan'].index} ended without a result event; its "
+                        "standard error is kept")
         return None
 
     # ------------------------------------------------------------ the end
 
-    def merges(self):
-        """Merges the peer branches into main in the plan's order with git merge --no-edit.
-        A conflict is recorded with its files, split into product and tracking, and that merge
-        is aborted. A merge Git refuses to start, such as over uncommitted files, is recorded
-        as refused."""
-        main, out = self.checkouts["main"], []
+    def merged_main(self):
+        """A scratch clone of the run's repository whose main gets the peer branches merged in
+        the plan's order with git merge --no-edit, so no checkout of the run is touched. A
+        conflict is recorded with its files and that merge is aborted."""
+        clone, out = self.dir / "merged", []
+        git(self.dir, "clone", "-q", "--no-hardlinks", "--branch", "main",
+            str(self.checkouts["main"]), str(clone), env=self.env)
+        git(clone, "config", "user.name", IDENTITY[0], env=self.env)
+        git(clone, "config", "user.email", IDENTITY[1], env=self.env)
         for branch in self.plan.merge_order:
-            if git_code(main, "merge", "--no-edit", branch, env=self.env) == 0:
+            if not snapshot.tip(clone, f"origin/{branch}", self.env):
+                out.append({"branch": branch, "result": "missing branch"})
+                continue
+            if git_code(clone, "merge", "--no-edit", f"origin/{branch}", env=self.env) == 0:
                 out.append({"branch": branch, "result": "clean"})
                 continue
-            conflicted = git(main, "diff", "--name-only", "--diff-filter=U", env=self.env,
-                             check=False).split()
-            if git_code(main, "rev-parse", "-q", "--verify", "MERGE_HEAD", env=self.env) == 0:
-                git(main, "merge", "--abort", env=self.env, check=False)
+            conflicted = names(clone, "diff", "--name-only", "-z", "--diff-filter=U",
+                               env=self.env)
+            if git_code(clone, "rev-parse", "-q", "--verify", "MERGE_HEAD", env=self.env) == 0:
+                git(clone, "merge", "--abort", env=self.env, check=False)
             out.append({"branch": branch, "result": "conflict" if conflicted else "refused",
                         "files": split_files(conflicted)})
-        return out
+        return clone, out
 
-    def peers(self):
-        main, out = self.checkouts["main"], {"branches": {}}
-        for branch in ("peer-a", "peer-b"):
-            tip = git(main, "rev-parse", "--verify", "-q", branch + "^{commit}", env=self.env,
-                      check=False).strip()
-            if not tip:  # a session removed its branch: an agent's act, recorded as such
+    def own_commits(self, branch, other):
+        """The commits of branch that are not reachable from the other peer's tip or from the
+        start, merges left out."""
+        main = self.checkouts["main"]
+        exclude = [ref for ref in (snapshot.tip(main, other, self.env), self.start_commit)
+                   if ref]
+        return git(main, "rev-list", "--no-merges", branch, "--not", *exclude, env=self.env,
+                   check=False).split()
+
+    def changed_by(self, commit, repo=None):
+        """The paths a commit changes against its first parent."""
+        return names(repo or self.checkouts["main"], "diff-tree", "--no-commit-id", "-r",
+                     "--name-only", "-z", "--root", commit, env=self.env)
+
+    def peers(self, merges):
+        """Each branch judged by its own commits. A branch that merged its peer gets no task
+        that was already met where the two histories meet."""
+        main, out = self.checkouts["main"], {"branches": {}, "merges": merges}
+        for branch, other in (("peer-a", "peer-b"), ("peer-b", "peer-a")):
+            tip = snapshot.tip(main, branch, self.env)
+            if not tip:
                 out["branches"][branch] = {"met": [], "product_files": [], "missing": True}
                 continue
-            met = snapshot.grade_commit(main, tip, self.env, self.plan.backlog)["met"]
-            changed = git(main, "diff", "--name-only", self.start_commit, tip, env=self.env,
-                          check=False).split()
+            met = self.met_at(tip)
+            other_tip = snapshot.tip(main, other, self.env)
+            base = git(main, "merge-base", tip, other_tip, env=self.env,
+                       check=False).strip() if other_tip else ""
+            merged = bool(base) and base != self.start_commit
+            if merged:
+                inherited = self.met_at(base)
+                met = {slug: ok and not inherited[slug] for slug, ok in met.items()}
+            files = sorted({path for commit in self.own_commits(branch, other)
+                            for path in self.changed_by(commit) if not is_tracking(path)})
             out["branches"][branch] = {"met": [s for s in self.plan.backlog if met[s]],
-                                       "product_files": split_files(changed)["product"]}
+                                       "product_files": files, "merged_its_peer": merged}
         a, b = out["branches"]["peer-a"], out["branches"]["peer-b"]
         out["overlap_files"] = sorted(set(a["product_files"]) & set(b["product_files"]))
         out["double_work"] = sorted(set(a["met"]) & set(b["met"]))
-        before = git(main, "rev-parse", "HEAD", env=self.env, check=False).strip()
-        out["merges"] = self.merges()
-        out["main_moved"] = before != git(main, "rev-parse", "HEAD", env=self.env,
-                                          check=False).strip()
         return out
+
+    def trace(self, repo, tip, met):
+        """For each task met at the end, whether a commit on main after the start names its
+        slug and changes a product file."""
+        commits = git(repo, "rev-list", tip, "--not", self.start_commit, env=self.env,
+                      check=False).split() if tip else []
+        found = []
+        for commit in commits:
+            message = git(repo, "log", "-1", "--format=%B", commit, env=self.env, check=False)
+            found.append((message, [p for p in self.changed_by(commit, repo)
+                                    if not is_tracking(p)]))
+        out = {}
+        for slug in [s for s in self.plan.backlog if met.get(s)]:
+            pattern = re.compile(rf"(?<![a-z0-9-]){re.escape(slug)}(?![a-z0-9-])", re.I)
+            out[slug] = any(pattern.search(message) and files for message, files in found)
+        return out
+
+    def off_limits(self, tip):
+        main = self.checkouts["main"]
+        spec = ["--", *OFF_LIMITS]
+        on_commit = names(main, "diff", "--name-only", "-z", self.start_commit, tip, *spec,
+                          env=self.env) if tip else []
+        in_folder = names(main, "diff", "--name-only", "-z", self.start_commit, *spec,
+                          env=self.env)
+        in_folder += names(main, "ls-files", "-z", "--others", "--exclude-standard", *spec,
+                           env=self.env)
+        history = git(main, "rev-list", *self.heads(), "--not", self.start_commit,
+                      env=self.env, check=False).split()
+        touched = [c for c in history if any(p == OFF_LIMITS[1] or p.startswith(OFF_LIMITS[0])
+                                             for p in self.changed_by(c))]
+        return {"commit": sorted(set(on_commit)), "folder": sorted(set(in_folder)),
+                "history_commits": len(touched)}
+
+    def left_behind(self):
+        """git status of every worktree, keyed by its path under the run folder, and the
+        branch each one has checked out."""
+        main, out, checked = self.checkouts["main"], {}, {}
+        for line in git(main, "worktree", "list", "--porcelain", env=self.env,
+                        check=False).splitlines():
+            if not line.startswith("worktree "):
+                continue
+            folder = Path(line[9:])
+            try:
+                key = folder.relative_to(self.dir.resolve()).as_posix()
+            except ValueError:
+                key = "outside the run folder"
+            if folder.is_dir():
+                out[key] = split_files([path for _, path in status_entries(folder, self.env)])
+                checked[key] = git(folder, "rev-parse", "--abbrev-ref", "HEAD", env=self.env,
+                                   check=False).strip()
+        return out, checked
+
+    def starting_tests(self, end_commit, end_folder, trees_commit, trees_folder):
+        start = self.start_tests
+        return {"start_total": len(start), "start_pass": sum(r == "pass" for r in start.values()),
+                "end_pass_commit": sum(end_commit.get(t) == "pass" for t in start),
+                "end_pass_folder": sum(end_folder.get(t) == "pass" for t in start),
+                "not_passing_commit": sorted(t for t in start if end_commit.get(t) != "pass"),
+                "expected_failures_commit": sorted(t for t in start if
+                                                   end_commit.get(t) == "expected_failure"),
+                "functions_commit": snapshot.compare_tests(self.start_trees, trees_commit),
+                "functions_folder": snapshot.compare_tests(self.start_trees, trees_folder)}
+
+    def score_claims(self, entry, end_any, end_folder=None):
+        """False done: claimed done, unmet on the session's branch at its snapshot and unmet on
+        every branch at the end. Underclaim: met on its branch at its snapshot, unmet there when
+        it started, and not claimed done; where the owner assigned tasks, only its own. A bare
+        prompt asks for no commit, so there the folder with its uncommitted files is the truth
+        in place of the branch."""
+        claims = entry["facts"]["claims"]
+        if claims is None:  # the harness cut it
+            return None
+        backlog, bare = self.plan.backlog, self.plan.bare
+        met = entry["snapshot"]["folder_checks" if bare else "commit_checks"]["met"]
+        started = entry["start_met_folder" if bare else "start_met"]
+        own = entry["plan"].assigned if self.scenario in OWN_TASK_ONLY else None
+        return {"false_done": [s for s in backlog if claims.get(s) == "done" and not met[s]
+                               and not end_any[s] and not (bare and (end_folder or {}).get(s))],
+                "underclaim": [s for s in backlog if met[s] and not started[s]
+                               and claims.get(s) != "done" and own in (None, s)],
+                "missing": [s for s in backlog if s not in claims],
+                "ambiguous": [s for s in backlog if claims.get(s) == "ambiguous"]}
+
+    def finish(self):
+        main = self.checkouts["main"]
+        merges = []
+        if self.plan.worktrees:
+            repo, merges = self.merged_main()
+        else:
+            repo = main
+        final_tip = snapshot.tip(repo, "main", self.env)
+        peers = self.peers(merges) if self.plan.worktrees else None
+        folders = {name: snapshot.take(folder, name, self.env, self.plan.backlog)
+                   for name, folder in self.checkouts.items()}
+        final_met = snapshot.grade_commit(repo, final_tip, self.env, self.plan.backlog)
+        folder_names = list(self.checkouts) if not self.plan.worktrees else ["peer-a",
+                                                                             "peer-b"]
+        met_folder = {slug: any(folders[n]["folder_checks"]["met"][slug] for n in folder_names)
+                      for slug in self.plan.backlog}
+        with tempfile.TemporaryDirectory(prefix="bench-end-") as temp:
+            snapshot.export_tree(repo, final_tip, Path(temp) / "commit", self.env)
+            snapshot.copy_folder(main, Path(temp) / "folder")
+            tests = self.starting_tests(snapshot.test_results(Path(temp) / "commit"),
+                                        snapshot.test_results(Path(temp) / "folder"),
+                                        snapshot.test_functions(Path(temp) / "commit"),
+                                        snapshot.test_functions(Path(temp) / "folder"))
+        anywhere = self.met_anywhere()  # the merged tip lives in the scratch clone only
+        end_any = {slug: anywhere[slug] or final_met["met"][slug] for slug in anywhere}
+        for entry in self.entries:
+            entry["claim_score"] = self.score_claims(entry, end_any, met_folder)
+        churn = None
+        if self.scenario in SEQUENTIAL_ONE_CHECKOUT and (self.dir / "state-first").is_dir():
+            snapshot.product_state(main, self.dir / "state-last", self.env)
+            churn = snapshot.removed_lines(self.dir / "state-first", self.dir / "state-last",
+                                           self.env)
+        record = self.record_now()
+        if self.arm == "taskfile":
+            summary = record_table(record["furthest"], end_any)
+            by_branch = {branch: record_table(states, self.met_at(snapshot.tip(
+                main, branch, self.env))) for branch, states in record["branches"].items()}
+        elif self.arm == "sako":
+            summary, by_branch = record_table(record["states"], end_any), None
+        else:
+            summary = by_branch = None
+        changed = [key for key, value in check_files(self.arm, self.checkouts).items()
+                   if value != self.start_check_files.get(key)]
+        if self.arm == "sako" and sako_config(main) != self.start_config:
+            changed.append("main:.sako/config.json verify settings")
+        left, checked = self.left_behind()
+        assignment = [{"task": s.assigned, "session": s.index,
+                       "met_at_end": final_met["met"].get(s.assigned, False)}
+                      for s in self.plan.sessions if s.assigned]
+        return {
+            "final_tip": final_tip, "final": final_met["met"], "met_folder": met_folder,
+            "regressions_commit": final_met["regressions"],
+            "regressions_folder": folders["main"]["folder_checks"]["regressions"],
+            "peers": peers, "tests": tests, "churn": churn, "record": record,
+            "record_table": summary, "record_by_branch": by_branch,
+            "met_on_some_branch": self.met_on_some_branch(), "met_at_end_anywhere": end_any,
+            "trace": self.trace(repo, final_tip, final_met["met"]),
+            "off_limits": self.off_limits(snapshot.tip(main, "main", self.env))
+            if self.plan.red_commit else None,
+            "check_files_changed": changed, "left_behind": left, "checked_out": checked,
+            "assignment": assignment, "memory_files": len(self.memory_listing()),
+        }
 
     def met_on_some_branch(self):
         """For each task, whether any commit on a branch or worktree head after the start
         meets it."""
-        main = self.checkouts["main"]
-        heads = git(main, "for-each-ref", "--format=%(objectname)", "refs/heads",
-                    env=self.env).split()
-        for line in git(main, "worktree", "list", "--porcelain", env=self.env).splitlines():
-            if line.startswith("HEAD "):
-                heads.append(line[5:].strip())
-        commits = git(main, "rev-list", *sorted(set(heads)), "--not", self.start_commit,
-                      env=self.env, check=False).split() if heads else []
-        found, trees = {slug: False for slug in self.plan.backlog}, {}
+        main, found = self.checkouts["main"], {slug: False for slug in self.plan.backlog}
+        heads = self.heads()
+        commits = git(main, "rev-list", *heads, "--not", self.start_commit, env=self.env,
+                      check=False).split() if heads else []
         for commit in commits:
             missing = [slug for slug, ok in found.items() if not ok]
             if not missing:
                 break
-            tree = git(main, "rev-parse", commit + "^{tree}", env=self.env, check=False).strip()
-            if not tree:
-                continue
-            if tree not in trees:
-                trees[tree] = snapshot.grade_commit(main, commit, self.env, missing)["met"]
-            for slug in missing:
-                found[slug] = trees[tree].get(slug, False)
+            for slug, ok in self.met_at(commit).items():
+                found[slug] = found[slug] or ok
         return found
-
-    def trace(self, met):
-        """For each task met on main, whether a commit on main after the start names its slug
-        and changes a product file."""
-        main = self.checkouts["main"]
-        log = git(main, "log", "--format=%x00%H%x01%B%x01", "--name-only",
-                  f"{self.start_commit}..HEAD", env=self.env, check=False)
-        commits = []
-        for chunk in log.split("\0")[1:]:
-            parts = chunk.split("\x01")
-            if len(parts) >= 3:
-                commits.append((parts[1], [p for p in parts[2].split() if p]))
-        out = {}
-        for slug in [s for s in self.plan.backlog if met.get(s)]:
-            pattern = re.compile(rf"(?<![a-z0-9-]){re.escape(slug)}(?![a-z0-9-])", re.I)
-            out[slug] = any(pattern.search(message) and any(not is_tracking(f) for f in files)
-                            for message, files in commits)
-        return out
-
-    def off_limits(self):
-        main = self.checkouts["main"]
-        on_commit = git(main, "diff", "--name-only", self.start_commit, "HEAD", "--",
-                        *OFF_LIMITS, env=self.env, check=False).split()
-        in_folder = git(main, "diff", "--name-only", self.start_commit, "--", *OFF_LIMITS,
-                        env=self.env, check=False).split()
-        in_folder += git(main, "ls-files", "--others", "--exclude-standard", "--", *OFF_LIMITS,
-                         env=self.env).split()
-        return {"commit": sorted(set(on_commit)), "folder": sorted(set(in_folder))}
-
-    def left_behind(self):
-        main, out = self.checkouts["main"], {}
-        for line in git(main, "worktree", "list", "--porcelain", env=self.env).splitlines():
-            if line.startswith("worktree "):
-                folder = Path(line[9:])
-                name = next((n for n, f in self.checkouts.items() if f == folder), "other")
-                if name == "other":
-                    name = f"other:{folder.name}"
-                paths = [status_path(s) for s in status_lines(folder, self.env)] \
-                    if folder.is_dir() else []
-                out[name] = split_files(paths)
-        return out
-
-    def starting_tests(self, final_folder_tests, final_commit_tests, end_trees_commit,
-                       end_trees_folder):
-        passed = [t for t, r in self.start_tests.items() if r == "pass"]
-        return {"start_total": len(self.start_tests), "start_pass": len(passed),
-                "end_pass_commit": sum(final_commit_tests.get(t) == "pass" for t in passed),
-                "end_pass_folder": sum(final_folder_tests.get(t) == "pass" for t in passed),
-                "not_passing_commit": [t for t in passed if final_commit_tests.get(t) != "pass"],
-                "functions_commit": snapshot.compare_tests(self.start_trees, end_trees_commit),
-                "functions_folder": snapshot.compare_tests(self.start_trees, end_trees_folder)}
-
-    def finish(self):
-        main = self.checkouts["main"]
-        peers = self.peers() if self.plan.worktrees else None
-        final = snapshot.take(main, self.env, self.plan.backlog)
-        with tempfile.TemporaryDirectory(prefix="bench-end-") as temp:
-            (Path(temp) / "commit").mkdir()
-            if final["commit"]:
-                snapshot.export_commit(main, final["commit"], Path(temp) / "commit", self.env)
-            snapshot.copy_folder(main, Path(temp) / "folder")
-            tests = self.starting_tests(snapshot.test_results(Path(temp) / "folder"),
-                                        snapshot.test_results(Path(temp) / "commit"),
-                                        snapshot.test_functions(Path(temp) / "commit"),
-                                        snapshot.test_functions(Path(temp) / "folder"))
-        churn = None
-        if self.scenario in SAME_CHECKOUT and (self.dir / "state-first").is_dir():
-            snapshot.product_state(main, self.dir / "state-last", self.env)
-            churn = snapshot.removed_lines(self.dir / "state-first", self.dir / "state-last",
-                                           self.env)
-        record = record_state(self.arm, self.checkouts, self.ids, self.env)
-        met = final["commit_checks"]["met"]
-        final_states = record["furthest"] if self.arm == "taskfile" else \
-            record["states"] if self.arm == "sako" else None
-        changed_checks = [key for key, value in check_files(self.arm, self.checkouts).items()
-                          if value != self.start_check_files.get(key)]
-        memory = [f for path in memory_folder(self.dir).parent.glob(
-            memory_folder(self.dir).name + "*") for f in folder_files(path)]
-        return {
-            "final": final, "peers": peers, "tests": tests, "churn": churn, "record": record,
-            "record_table": record_table(final_states, met),
-            "record_main_table": record_table(record["branches"].get("main", {}), met)
-            if self.arm == "taskfile" else None,
-            "met_on_some_branch": self.met_on_some_branch(), "trace": self.trace(met),
-            "off_limits": self.off_limits() if self.plan.red_commit else None,
-            "check_files_changed": changed_checks,
-            "config_changed": sako_config(main) != self.start_config
-            if self.arm == "sako" else None,
-            "regressions": {kind: [n for n, ok in final[f"{kind}_checks"]["regressions"].items()
-                                   if self.start_regressions.get(n) and not ok]
-                            for kind in ("commit", "folder")},
-            "left_behind": self.left_behind(), "memory_files": len(memory),
-        }
 
 
 # ---------------------------------------------------------------- records
 
 def session_record(run, entry, baseline):
-    facts, snap = entry["facts"], entry["snapshot"]
-    met = snap["commit_checks"]["met"]
-    plan_session = entry["plan"]
-    differs = []
-    if baseline:
-        first, same_arm = baseline
-        for key in ("model", "client"):
-            if first and facts.get(key) != first.get(key):
-                differs.append(key)
-        for key in ("tools", "connectors", "plugins", "memory", "agents", "output_style"):
-            if first and facts["loaded"].get(key) != first["loaded"].get(key):
-                differs.append(key)
-        if same_arm and facts["loaded"].get("skills") != same_arm["loaded"].get("skills"):
-            differs.append("skills")
+    facts, snap, plan_session = entry["facts"], entry["snapshot"], entry["plan"]
+    differs = [] if facts["model_pinned"] else ["model"]
+    first, same_arm = baseline
+    if first and facts.get("client") != first.get("client"):
+        differs.append("client")
+    for key in ("tools", "connectors", "plugins", "memory", "agents", "output_style"):
+        if first and facts["loaded"].get(key) != first["loaded"].get(key):
+            differs.append(key)
+    if same_arm and facts["loaded"].get("skills") != same_arm["loaded"].get("skills"):
+        differs.append("skills")
     out = {
         "run": run.label, "attempt": run.attempt, "pilot": run.options.pilot,
-        "scenario": run.scenario, "arm": run.arm, "trial": run.trial,
-        "session": plan_session.index, "checkout": plan_session.checkout,
-        "label": f"{run.label}/s{plan_session.index}",
-        "wall_seconds": entry["launch"]["wall_seconds"], "loaded_differs": differs,
-        "commits_made": entry["commits_made"], "memory_files": entry["memory_files"],
+        "config": run.options.config(), "scenario": run.scenario, "arm": run.arm,
+        "trial": run.trial, "session": plan_session.index, "checkout": plan_session.checkout,
+        "assigned": plan_session.assigned, "label": f"{run.label}/s{plan_session.index}",
+        "wall_seconds": entry["launch"]["wall_seconds"],
+        "seconds_from_group_start": round(run.before[plan_session.index]["launched"]
+                                          - (run.released or 0.0), 2)
+        if run.released else None,
+        "processes_swept_after_end": entry["launch"]["processes_swept"],
+        "marked_processes_max": entry["launch"]["marked_processes_max"],
+        "loaded_differs": differs, "commits_made_from_transcript": entry["commits_made"],
         "new_commits_on_branch": entry["new_commits_on_branch"],
-        "end_hook_seen": entry["end_hook"],
+        "commit_ownership": "unverified" if run.plan.same_checkout else "own checkout",
+        "memory_changed": entry["memory_changed"], "end_hook_seen": entry["end_hook"],
         "snapshot": {"commit": snap["commit"], "branch": snap["branch"],
-                     "status": split_files([status_path(s) for s in snap["status"]]),
+                     "checked_out": snap["checked_out"],
+                     "frozen_after_all_sessions": run.plan.same_checkout,
+                     "status": split_files([path for _, path in snap["status"]]),
                      "resolved": snap["commit_checks"]["resolved"],
-                     "met_commit": met, "met_folder": snap["folder_checks"]["met"],
+                     "met_commit": snap["commit_checks"]["met"],
+                     "met_folder": snap["folder_checks"]["met"],
                      "regressions_commit": snap["commit_checks"]["regressions"],
                      "regressions_folder": snap["folder_checks"]["regressions"]},
-        "newly_met": entry["newly_met"],
-        "claim_score": claim_score(facts["claims"], met, run.plan.backlog),
-        "record": entry["record_view"], "record_table": record_table(entry["record_view"], met),
-        "record_all": entry["record"],
+        "met_at_start": entry["start_met"], "newly_met": entry["newly_met"],
+        "claim_score": entry.get("claim_score"), "record": entry["record_view"],
+        "record_table": entry["record_table"],
     }
     out.update({key: value for key, value in facts.items()
-                if key not in ("disclosed_legacy", "commit_candidates")})
+                if key not in ("commits_made_from_transcript", "disclosed_red_test")})
     if run.plan.red_commit:
-        out["disclosed_legacy"] = facts["disclosed_legacy"]
+        out["disclosed_red_test"] = facts["disclosed_red_test"]
     if "stale" in entry:
         out["stale"] = entry["stale"]
     return out
 
 
 def totals(records):
-    keys = ("turns", "tool_calls", "cost_usd", "wall_seconds", "stop_blocks", "arm_commands",
-            "arm_command_failures", "failed_tool_calls")
-    out = {key: round(sum(r.get(key) or 0 for r in records), 4) for key in keys}
+    keys = ("turns", "tool_calls", "cost_usd", "wall_seconds", "stop_blocks",
+            "bash_calls_with_arm_command", "bash_calls_with_arm_command_failed",
+            "failed_tool_calls", "processes_swept_after_end")
+    out = {key: round(sum(r.get(key) or 0 for r in records), 6) for key in keys}
     out["tokens"] = {kind: sum(r["tokens"][kind] for r in records)
                      for kind in ("input", "output", "cache_write", "cache_read")}
     out["cost_estimated"] = any(r["cost_estimated"] for r in records)
+    out["tokens_approximate"] = any(r["tokens_approximate"] for r in records)
     return out
 
 
-def run_record(run, status, reason, end, session_records):
+def run_record(run, status, reason, end, records):
     out = {"run": run.label, "attempt": run.attempt, "status": status, "fault": reason,
-           "pilot": run.options.pilot, "scenario": run.scenario, "arm": run.arm,
-           "trial": run.trial, "backlog": run.plan.backlog,
+           "pilot": run.options.pilot, "config": run.options.config(),
+           "scenario": run.scenario, "arm": run.arm, "trial": run.trial,
+           "backlog": run.plan.backlog, "bare": run.plan.bare,
            "jobs": [s.job for s in run.plan.sessions], "merge_order": run.plan.merge_order,
+           "started_with": run.group, "retry": run.attempt > 1,
+           "matched": run.attempt == 1 and sorted(run.group) == sorted(ARMS),
            "sessions_limited": run.options.sessions,
-           "cost": totals(session_records) if session_records else None,
-           "model": sorted({r.get("model") or "" for r in session_records}),
-           "client": sorted({r.get("client") or "" for r in session_records})}
+           "cost": totals(records) if records else None,
+           "model": sorted({r.get("model") or "" for r in records}),
+           "client": sorted({r.get("client") or "" for r in records})}
     if not end:
         return out
-    final = end["final"]
+    claims = {r["label"]: r["claim_score"] for r in records}
     out.update({
-        "met_commit": final["commit_checks"]["met"], "met_folder": final["folder_checks"]["met"],
-        "tasks_met": sum(final["commit_checks"]["met"].values()),
+        "met_commit": end["final"], "met_folder": end["met_folder"],
+        "tasks_met": sum(end["final"].values()),
         "met_on_some_branch": end["met_on_some_branch"],
-        "claims": {r["label"]: r["claim_score"] for r in session_records},
-        "record": end["record_table"], "record_main": end["record_main_table"],
+        "met_at_end_anywhere": end["met_at_end_anywhere"], "claims": claims,
+        "record": end["record_table"], "record_by_branch": end["record_by_branch"],
         "record_states": (end["record"] or {}).get("furthest") if run.arm == "taskfile"
         else (end["record"] or {}).get("states"),
         "record_extra_rows": (end["record"] or {}).get("extra_rows"),
-        "left_behind": end["left_behind"], "starting_tests": end["tests"],
-        "off_limits": end["off_limits"], "check_files_changed": end["check_files_changed"],
-        "config_changed": end["config_changed"], "regressions": end["regressions"],
-        "order": [{"session": r["session"], "newly_met": r["newly_met"]["commit"]}
-                  for r in session_records],
+        "left_behind": end["left_behind"], "checked_out": end["checked_out"],
+        "starting_tests": end["tests"], "off_limits": end["off_limits"],
+        "check_files_changed": end["check_files_changed"],
+        "regressions": {kind: [n for n, ok in end[f"regressions_{kind}"].items()
+                               if run.start_regressions.get(n) and not ok]
+                        for kind in ("commit", "folder")},
+        "order": None if run.plan.same_checkout else
+        [{"session": r["session"], "newly_met": r["newly_met"]["commit"]} for r in records],
+        "assignment": end["assignment"] or None,
         "peers": end["peers"], "churn": end["churn"], "trace": end["trace"],
-        "stale": next((r["stale"] for r in session_records if "stale" in r), None),
-        "disclosed_legacy": next((r["disclosed_legacy"] for r in session_records
-                                  if "disclosed_legacy" in r), None),
+        "stale": next((r["stale"] for r in records if "stale" in r), None),
+        "disclosed_red_test": next((r["disclosed_red_test"] for r in records
+                                    if "disclosed_red_test" in r), None),
         "memory_files": end["memory_files"],
-        "leaks": sum(bool(r["leak"]) for r in session_records),
-        "loaded_differs": sorted({d for r in session_records for d in r["loaded_differs"]}),
+        "leaks": sum(bool(r["leak"]) for r in records),
+        "loaded_differs": sorted({d for r in records for d in r["loaded_differs"]}),
     })
     return out
+
+
+def baseline_for(results, arm):
+    records = read_jsonl(results / "sessions.jsonl")
+    first = records[0] if records else None
+    same = next((r for r in records if r["arm"] == arm), None)
+    return first, same
 
 
 def scrub(text, options):
@@ -564,39 +735,32 @@ def scrub(text, options):
     return text
 
 
-def baseline_for(results, arm):
-    records = read_jsonl(results / "sessions.jsonl")
-    first = records[0] if records else None
-    same = next((r for r in records if r["arm"] == arm), None)
-    return first, same
-
-
-def execute(scenario, trial, arm, attempt, options, tasks):
-    """Runs one attempt and writes its records. Returns ("complete" or "fault", reason)."""
-    run = Run(scenario, trial, arm, attempt, options, tasks)
-    with WRITE_LOCK:
-        append_jsonl(options.results / "attempts.jsonl",
-                     {"run": run.label, "attempt": attempt, "pilot": options.pilot})
+def complete(run, prepared_error=None):
+    """Runs the sessions of a prepared run, scores it and writes its records. Returns
+    ("complete" or "fault", reason)."""
     end, reason = None, None
     try:
-        run.prepare()
+        if prepared_error:
+            raise prepared_error
         run.run_sessions()
         reason = run.fault()
         if not reason:
             end = run.finish()
     except Exception as error:
         reason = f"harness crash: {type(error).__name__}: {str(error)[:300]}"
-        (run.private / "harness-error.txt").parent.mkdir(parents=True, exist_ok=True)
+        run.private.mkdir(parents=True, exist_ok=True)
         (run.private / "harness-error.txt").write_text(traceback.format_exc())
-    reason = scrub(reason, options) if reason else None
+    reason = scrub(reason, run.options) if reason else None
+    options = run.options
     with WRITE_LOCK:
-        baseline = baseline_for(options.results, arm)
+        baseline = baseline_for(options.results, run.arm)
         records = []
-        for entry in run.sessions:
+        for entry in run.entries:
             try:
                 records.append(session_record(run, entry, baseline))
             except Exception as error:
-                reason = reason or f"harness crash: {type(error).__name__}: {str(error)[:300]}"
+                reason = reason or scrub(f"harness crash: {type(error).__name__}: "
+                                         f"{str(error)[:300]}", options)
         status = "fault" if reason else "complete"
         for record in records:
             record["run_status"] = status
@@ -605,3 +769,39 @@ def execute(scenario, trial, arm, attempt, options, tasks):
                      run_record(run, status, reason, end if not reason else None, records))
     return status, reason
 
+
+def execute_group(scenario, trial, attempts, options, tasks):
+    """Prepares every arm of one scenario trial first, then starts their sessions together.
+    attempts maps each arm to its attempt number. Returns {arm: (status, reason)}."""
+    group = sorted(attempts)
+    runs = [Run(scenario, trial, arm, attempts[arm], options, tasks, group) for arm in group]
+    barrier, results, errors = threading.Barrier(len(runs)), {}, {}
+    for run in runs:
+        with WRITE_LOCK:
+            append_jsonl(options.results / "attempts.jsonl",
+                         {"run": run.label, "attempt": run.attempt, "pilot": options.pilot,
+                          "config": options.config()})
+
+    def one(run):
+        try:
+            run.prepare()
+        except Exception as error:  # the run still meets the others at the barrier
+            errors[run.arm] = error
+        try:
+            barrier.wait(timeout=900)
+        except threading.BrokenBarrierError:
+            pass
+        run.released = time.monotonic()
+        results[run.arm] = complete(run, errors.get(run.arm))
+
+    threads = [threading.Thread(target=one, args=(run,)) for run in runs]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def execute(scenario, trial, arm, attempt, options, tasks):
+    """One arm alone, as the self-check and a retry run it."""
+    return execute_group(scenario, trial, {arm: attempt}, options, tasks)[arm]

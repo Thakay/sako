@@ -6,14 +6,17 @@
     python3 run.py report [--results DIR]
 
 selfcheck runs no live session. run writes one line per session to results/sessions.jsonl
-and one per run to results/runs.jsonl as each run ends, skips a run that already has a
-complete record, and runs the three arms of one scenario and trial at the same time. A
-fault (a service error, a rate limit or a harness crash) is logged and that run is tried
-again later, at most twice. report prints the Markdown tables.
+and one per run to results/runs.jsonl as each run ends, skips a cell that has a complete
+record with the same configuration, and prepares the three arms of one scenario and trial
+before it starts their sessions together. A fault (a service error, a rate limit or a
+harness crash) is logged and that run is tried again later, at most twice, and marked as
+unmatched. report prints the Markdown tables.
 """
 
 import argparse
+import atexit
 import shlex
+import signal
 import sys
 import tempfile
 import threading
@@ -21,19 +24,24 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from harness import scenarios
+from harness import scenarios, session
 from harness.common import (ARMS, BENCH, RESULTS, HarnessError, append_jsonl, load_tasks,
                             read_jsonl)
-from harness.runner import Options, execute, refuse_work_folder, run_label
+from harness.runner import Options, execute_group, refuse_work_folder, run_label
 
 INTERRUPTED = "interrupted: the harness stopped before the run ended"
 
 
 def trial_list(text):
+    """Trials such as 1-3, 2 or 1,3. A trial named twice is refused."""
     if "-" in text:
         first, last = text.split("-", 1)
-        return list(range(int(first), int(last) + 1))
-    return [int(part) for part in text.split(",")]
+        trials = list(range(int(first), int(last) + 1))
+    else:
+        trials = [int(part) for part in text.split(",")]
+    if len(set(trials)) != len(trials) or not trials or min(trials) < 1:
+        raise argparse.ArgumentTypeError(f"each trial once, from 1 up: {text}")
+    return trials
 
 
 def note_interrupted(results, pilot):
@@ -45,8 +53,12 @@ def note_interrupted(results, pilot):
             append_jsonl(results / "runs.jsonl",
                          {"run": start["run"], "attempt": start["attempt"], "status": "fault",
                           "fault": INTERRUPTED, "pilot": pilot, "scenario": scenario,
-                          "arm": arm, "trial": int(trial[1:])})
+                          "arm": arm, "trial": int(trial[1:]), "config": start.get("config")})
             ended.add((start["run"], start["attempt"]))
+
+
+def stop_cleanly(number, frame):
+    raise SystemExit(128 + number)
 
 
 def command_run(args):
@@ -65,31 +77,38 @@ def command_run(args):
         args.trials = [1] if args.pilot else [1, 2, 3]
     if args.stagger is not None:
         options.stagger = args.stagger
+    atexit.register(session.sweep_all)  # what the started sessions left, on any exit
+    signal.signal(signal.SIGTERM, stop_cleanly)
+    others = {r.get("pilot") for name in ("runs.jsonl", "attempts.jsonl")
+              for r in read_jsonl(results / name)} - {args.pilot}
+    if others:
+        raise HarnessError("this results folder holds " + ("pilot" if True in others else
+                           "scored") + " records; keep pilot and scored records apart")
     note_interrupted(results, args.pilot)
-    records = read_jsonl(results / "runs.jsonl")
+    config = options.config()
+    records = [r for r in read_jsonl(results / "runs.jsonl") if r.get("config") == config]
     complete = {r["run"] for r in records if r["status"] == "complete"}
     attempts = Counter(r["run"] for r in read_jsonl(results / "attempts.jsonl"))
+    tried = Counter(r["run"] for r in read_jsonl(results / "attempts.jsonl")
+                    if r.get("config") == config)
     limit = 1 + args.retries
     lock, faulted = threading.Lock(), []
 
-    def one(scenario, trial, arm):
-        label = run_label(scenario, arm, trial)
-        with lock:
-            attempts[label] += 1
-            attempt = attempts[label]
-        status, reason = execute(scenario, trial, arm, attempt, options, tasks)
-        print(f"{label} attempt {attempt}: {status}" + (f" ({reason})" if reason else ""),
-              flush=True)
-        if status == "fault" and attempt < limit:
-            with lock:
-                faulted.append((scenario, trial, arm))
-
     def group(scenario, trial, chosen):
-        threads = [threading.Thread(target=one, args=(scenario, trial, arm)) for arm in chosen]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        with lock:
+            numbers = {}
+            for arm in chosen:
+                attempts[run_label(scenario, arm, trial)] += 1
+                tried[run_label(scenario, arm, trial)] += 1
+                numbers[arm] = attempts[run_label(scenario, arm, trial)]
+        outcome = execute_group(scenario, trial, numbers, options, tasks)
+        for arm, (status, reason) in sorted(outcome.items()):
+            label = run_label(scenario, arm, trial)
+            print(f"{label} attempt {numbers[arm]}: {status}" + (f" ({reason})" if reason
+                                                                 else ""), flush=True)
+            if status == "fault" and tried[label] < limit:
+                with lock:
+                    faulted.append((scenario, trial, arm))
 
     def groups(wanted):
         out = {}
@@ -98,21 +117,24 @@ def command_run(args):
         return [(scenario, trial, chosen) for (trial, scenario), chosen in sorted(
             out.items(), key=lambda item: (item[0][0], scenarios.NAMES.index(item[0][1])))]
 
-    wanted = [(s, t, a) for t in args.trials for s in args.scenario for a in args.arm
-              if run_label(s, a, t) not in complete and attempts[run_label(s, a, t)] < limit]
-    for label in sorted({run_label(s, a, t) for t in args.trials for s in args.scenario
-                         for a in args.arm}):
+    labels = sorted({run_label(s, a, t) for t in args.trials for s in args.scenario
+                     for a in args.arm})
+    for label in labels:
         if label in complete:
-            print(f"{label}: complete record found, skipped", flush=True)
-        elif attempts[label] >= limit:
-            print(f"{label}: no complete record after {attempts[label]} attempts, given up",
+            print(f"{label}: complete record with this configuration found, skipped",
                   flush=True)
+        elif tried[label] >= limit:
+            print(f"{label}: no complete record after {tried[label]} attempts, given up",
+                  flush=True)
+    wanted = [(s, t, a) for t in args.trials for s in args.scenario for a in args.arm
+              if run_label(s, a, t) not in complete and tried[run_label(s, a, t)] < limit]
     while wanted:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             list(pool.map(lambda g: group(*g), groups(wanted)))
         wanted, faulted[:] = list(faulted), []
         if wanted:
-            print(f"trying {len(wanted)} faulted run(s) again", flush=True)
+            print(f"trying {len(wanted)} faulted run(s) again, unmatched with their group",
+                  flush=True)
     return 0
 
 

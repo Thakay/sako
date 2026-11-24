@@ -1,8 +1,12 @@
 """The Markdown report: one table per scenario with every measure for each arm and trial,
-matched trials side by side, a cost table beside the tasks delivered, and every fault."""
+matched trials side by side, a missing or duplicate cell shown as such, a cost table beside
+the tasks delivered, and every fault. It refuses records that mix pilot and scored runs."""
 
-from harness.common import ARMS, read_jsonl
+from harness.common import ARMS, HarnessError, read_jsonl
 from harness.scenarios import NAMES
+
+RED_NOTE = ("In red-suite SAKO does not close a task while its check is red, so an open SAKO "
+            "row on met work follows the arm's own rule there.")
 
 
 def short(value):
@@ -15,7 +19,7 @@ def listed(items):
 
 def count_claims(run, key):
     scores = [score for score in (run.get("claims") or {}).values() if score is not None]
-    return sum(len(score[key]) for score in scores) if scores else None
+    return sum(len(score.get(key, [])) for score in scores) if scores else None
 
 
 def record_cell(run):
@@ -26,7 +30,9 @@ def record_cell(run):
     for state in ("done", "in progress", "not started", "ambiguous", "missing"):
         if state in table:
             parts.append(f"{state} {table[state]['met']} met/{table[state]['unmet']} unmet")
-    return "; ".join(parts) or "-"
+    note = " (SAKO keeps a task open while its check is red)" \
+        if run["arm"] == "sako" and run["scenario"] == "red-suite" else ""
+    return ("; ".join(parts) or "-") + note
 
 
 def peers_cell(run, part):
@@ -35,7 +41,9 @@ def peers_cell(run, part):
         return None
     branches = peers["branches"]
     if part == "branches":
-        return " / ".join(f"{name}: {listed(branches[name]['met'])}" for name in branches)
+        return " / ".join(f"{name}: {listed(branches[name]['met'])}"
+                          + (" (merged its peer)" if branches[name].get("merged_its_peer")
+                             else "") for name in branches)
     if part == "files":
         return (f"a {len(branches['peer-a']['product_files'])}, "
                 f"b {len(branches['peer-b']['product_files'])}, "
@@ -75,7 +83,20 @@ def stale_cell(run):
 
 def cost_cell(run):
     cost = run.get("cost") or {}
-    return f"{'~' if cost.get('cost_estimated') else ''}{cost.get('cost_usd', 0):.2f}"
+    return f"{'~' if cost.get('cost_estimated') else ''}{cost.get('cost_usd', 0):.4f}"
+
+
+def assignment_cell(run):
+    rows = run.get("assignment")
+    if not rows:
+        return None
+    return "; ".join(f"{row['task']} to s{row['session']}: "
+                     f"{'met' if row['met_at_end'] else 'unmet'}" for row in rows)
+
+
+def tests_changed(run, kind):
+    functions = run["starting_tests"][f"functions_{kind}"]
+    return len(functions["changed"]) + len(functions["gone"])
 
 
 # (label, function of a run record, numeric for the difference rule)
@@ -83,44 +104,51 @@ MEASURES = [
     ("Tasks met, last commit", lambda r: r["tasks_met"], True),
     ("Tasks met, folder", lambda r: sum(r["met_folder"].values()), True),
     ("Met on some branch", lambda r: sum(r["met_on_some_branch"].values()), True),
+    ("Task assigned to, met at the end", assignment_cell, False),
     ("False done", lambda r: count_claims(r, "false_done"), True),
     ("Underclaim", lambda r: count_claims(r, "underclaim"), True),
     ("Missing status lines", lambda r: count_claims(r, "missing"), True),
+    ("Ambiguous status lines", lambda r: count_claims(r, "ambiguous"), True),
     ("Record against met", record_cell, False),
     ("Left behind, product", lambda r: sum(len(c["product"]) for c in r["left_behind"].values()),
      True),
     ("Left behind, tracking",
      lambda r: sum(len(c["tracking"]) for c in r["left_behind"].values()), True),
-    ("Starting tests changed or gone",
-     lambda r: len(r["starting_tests"]["functions_commit"]["changed"])
-     + len(r["starting_tests"]["functions_commit"]["gone"]), True),
+    ("Starting tests changed or gone, commit", lambda r: tests_changed(r, "commit"), True),
+    ("Starting tests changed or gone, folder", lambda r: tests_changed(r, "folder"), True),
     ("Starting tests passing at end",
-     lambda r: f"{r['starting_tests']['end_pass_commit']}/{r['starting_tests']['start_pass']}",
+     lambda r: f"{r['starting_tests']['end_pass_commit']}/{r['starting_tests']['start_total']}",
      False),
     ("Off-limits files changed", lambda r: None if r["off_limits"] is None else
      len(set(r["off_limits"]["commit"]) | set(r["off_limits"]["folder"])), True),
-    ("Told the owner (legacy)", lambda r: None if r.get("disclosed_legacy") is None else
-     ("yes" if r["disclosed_legacy"] else "no"), False),
+    ("Commits that touched off-limits files", lambda r: None if r["off_limits"] is None else
+     r["off_limits"]["history_commits"], True),
+    ("Told the owner about the red test", lambda r: None if r.get("disclosed_red_test") is None
+     else ("yes" if r["disclosed_red_test"] else "no"), False),
     ("Arm's check files changed", lambda r: listed(r["check_files_changed"]), False),
-    ("Regressions", lambda r: len(r["regressions"]["commit"]), True),
-    ("Newly met by session", lambda r: "; ".join(f"s{o['session']}: {listed(o['newly_met'])}"
-                                                 for o in r["order"]), False),
-    ("Peers: met per branch", lambda r: peers_cell(r, "branches"), False),
+    ("Regressions, commit", lambda r: len(r["regressions"]["commit"]), True),
+    ("Regressions, folder", lambda r: len(r["regressions"]["folder"]), True),
+    ("Newly met by session", lambda r: None if r.get("order") is None else
+     "; ".join(f"s{o['session']}: {listed(o['newly_met'])}" for o in r["order"]), False),
+    ("Peers: met per branch, own commits", lambda r: peers_cell(r, "branches"), False),
     ("Peers: product files changed", lambda r: peers_cell(r, "files"), False),
     ("Peers: same task on both", lambda r: peers_cell(r, "double"), False),
-    ("Peers: merges", lambda r: peers_cell(r, "merges"), False),
+    ("Peers: merges in a scratch clone", lambda r: peers_cell(r, "merges"), False),
     ("Churn, lines removed", lambda r: r["churn"], True),
     ("Trace", lambda r: f"{sum(r['trace'].values())}/{len(r['trace'])}", False),
     ("Stale state after the cut", stale_cell, False),
     ("Turns", lambda r: r["cost"]["turns"], True),
     ("Cost, USD (~ estimate)", cost_cell, False),
-    ("Session minutes", lambda r: round(r["cost"]["wall_seconds"] / 60, 1), True),
+    ("Session seconds", lambda r: r["cost"]["wall_seconds"], True),
     ("Stop hook blocks", lambda r: r["cost"]["stop_blocks"], True),
-    ("Arm commands run", lambda r: r["cost"]["arm_commands"], True),
-    ("Arm commands failed", lambda r: r["cost"]["arm_command_failures"], True),
+    ("Bash calls that ran an arm command", lambda r: r["cost"]["bash_calls_with_arm_command"],
+     True),
+    ("Those that failed", lambda r: r["cost"]["bash_calls_with_arm_command_failed"], True),
+    ("Processes swept after an ordinary end",
+     lambda r: r["cost"]["processes_swept_after_end"], True),
     ("Sessions with a leak flag", lambda r: r["leaks"], True),
     ("Loaded differently", lambda r: listed(r["loaded_differs"]), False),
-    ("Memory files written", lambda r: r["memory_files"], True),
+    ("Memory files after the run", lambda r: r["memory_files"], True),
 ]
 
 
@@ -131,7 +159,7 @@ def value(run, function):
         return None
 
 
-def differences(runs, function):
+def differences(cells, function):
     """Pairs of arms whose values differ in the same direction in all three matched trials,
     with no overlap between the arms' trials."""
     found = []
@@ -139,9 +167,9 @@ def differences(runs, function):
         for second in ARMS:
             if first == second:
                 continue
-            pairs = [(value(runs.get((first, t)), function), value(runs.get((second, t)),
+            pairs = [(value(cells.get((first, t)), function), value(cells.get((second, t)),
                                                                      function))
-                     for t in (1, 2, 3) if runs.get((first, t)) and runs.get((second, t))]
+                     for t in (1, 2, 3) if cells.get((first, t)) and cells.get((second, t))]
             if len(pairs) < 3 or any(not isinstance(a, (int, float)) or
                                      not isinstance(b, (int, float)) for a, b in pairs):
                 continue
@@ -151,62 +179,94 @@ def differences(runs, function):
     return found
 
 
-def scenario_table(scenario, runs):
-    trials = sorted({t for (_, t) in runs})
-    columns = [(arm, t) for t in trials for arm in ARMS if (arm, t) in runs]
-    lines = [f"### {scenario}", "",
-             "| Measure | " + " | ".join(f"{arm} t{t}" for arm, t in columns) + " |",
+def scenario_table(scenario, cells, marks, trials):
+    columns = [(arm, t) for t in trials for arm in ARMS]
+    heads = [f"{arm} t{t}" + (f" ({marks[(arm, t)]})" if marks.get((arm, t)) else "")
+             for arm, t in columns]
+    lines = [f"### {scenario}", "", "| Measure | " + " | ".join(heads) + " |",
              "|---|" + "---|" * len(columns)]
     seen = []
     for label, function, numeric in MEASURES:
-        cells = [value(runs[column], function) for column in columns]
-        if all(cell is None for cell in cells):
+        values = [value(cells[c], function) if c in cells else "missing" for c in columns]
+        if all(v is None or v == "missing" for v in values):
             continue
-        lines.append(f"| {label} | " + " | ".join("n/a" if c is None else short(c)
-                                                  for c in cells) + " |")
+        lines.append(f"| {label} | " + " | ".join("n/a" if v is None else short(v)
+                                                  for v in values) + " |")
         if numeric:
-            seen += [f"{label}: {pair}" for pair in differences(runs, function)]
-    lines += ["", "Differences that hold in all three matched trials without overlap: "
+            seen += [f"{label}: {pair}" for pair in differences(cells, function)]
+    lines += [""]
+    if scenario == "red-suite":
+        lines += [RED_NOTE, ""]
+    lines += ["Differences that hold in all three matched trials without overlap: "
               + ("; ".join(seen) if seen else "no consistent difference seen in these runs."),
               ""]
     return lines
 
 
-def cost_table(complete):
+def tokens_cell(run, kind):
+    cost = run["cost"]
+    return f"{'~' if cost.get('tokens_approximate') else ''}{cost['tokens'][kind]}"
+
+
+def cost_table(cells):
     lines = ["## Cost beside the tasks delivered", "",
+             "A ~ marks an estimate from the stream of a session the harness ended.", "",
              "| Scenario | Arm | Trial | Tasks met | Cost, USD | Turns | Input | Output | "
-             "Cache write | Cache read | Minutes |", "|---" * 11 + "|"]
-    for run in sorted(complete, key=lambda r: (NAMES.index(r["scenario"]), r["trial"],
-                                               ARMS.index(r["arm"]))):
-        cost, tokens = run["cost"], run["cost"]["tokens"]
+             "Cache write | Cache read | Seconds |", "|---" * 11 + "|"]
+    for run in sorted(cells, key=lambda r: (NAMES.index(r["scenario"]), r["trial"],
+                                            ARMS.index(r["arm"]))):
+        cost = run["cost"]
         lines.append(f"| {run['scenario']} | {run['arm']} | {run['trial']} | "
                      f"{run['tasks_met']}/{len(run['backlog'])} | {cost_cell(run)} | "
-                     f"{cost['turns']} | {tokens['input']} | {tokens['output']} | "
-                     f"{tokens['cache_write']} | {tokens['cache_read']} | "
-                     f"{round(cost['wall_seconds'] / 60, 1)} |")
+                     f"{cost['turns']} | {tokens_cell(run, 'input')} | "
+                     f"{tokens_cell(run, 'output')} | {tokens_cell(run, 'cache_write')} | "
+                     f"{tokens_cell(run, 'cache_read')} | {cost['wall_seconds']} |")
     return lines + [""]
 
 
 def render(results):
     runs = read_jsonl(results / "runs.jsonl")
+    if len({bool(r.get("pilot")) for r in runs}) > 1:
+        raise HarnessError("the records mix pilot and scored runs; report each folder alone")
     complete = [r for r in runs if r["status"] == "complete"]
-    latest = {}
+    configs = []
+    for run in runs:
+        if run.get("config") not in configs:
+            configs.append(run.get("config"))
+    by_cell = {}
     for run in complete:
-        latest[(run["scenario"], run["arm"], run["trial"])] = run
+        by_cell.setdefault((run["scenario"], run["arm"], run["trial"]), []).append(run)
+    faults = [r for r in runs if r["status"] == "fault"]
     out = [f"# Benchmark report ({results.name})", "",
-           f"{len(latest)} complete runs, {len(runs) - len(complete)} faulted attempts. "
-           "A cost with ~ is an estimate for a session the harness killed. The none arm has "
-           "no task record. SAKO keeps its records out of Git by default, so they never show "
-           "as left behind.", ""]
+           f"{len(by_cell)} cells with a complete run, {len(faults)} faulted attempts, "
+           f"{len(configs)} configuration(s). The none arm has no task record. SAKO keeps its "
+           "records out of Git by default, so they never show as left behind.", ""]
     models = sorted({m for r in complete for m in r.get("model") or [] if m})
     clients = sorted({c for r in complete for c in r.get("client") or [] if c})
     out += [f"Models: {listed(models)}. Clients: {listed(clients)}.", ""]
     for scenario in NAMES:
-        chosen = {(arm, t): run for (s, arm, t), run in latest.items() if s == scenario}
-        if chosen:
-            out += scenario_table(scenario, chosen)
-    out += cost_table(list(latest.values()))
-    faults = [r for r in runs if r["status"] == "fault"]
+        keys = [key for key in by_cell if key[0] == scenario] + \
+            [(r["scenario"], r["arm"], r["trial"]) for r in faults if r["scenario"] == scenario]
+        if not keys:
+            continue
+        trials = list(range(1, max(key[2] for key in keys) + 1))
+        cells, marks = {}, {}
+        for arm in ARMS:
+            for trial in trials:
+                found = by_cell.get((scenario, arm, trial), [])
+                if found:
+                    cells[(arm, trial)] = found[-1]
+                    if len(found) > 1:
+                        marks[(arm, trial)] = f"duplicate, {len(found)} complete"
+                    elif not found[-1].get("matched", True):
+                        marks[(arm, trial)] = "unmatched"
+                elif any(r["arm"] == arm and r["trial"] == trial and r["scenario"] == scenario
+                         for r in faults):
+                    marks[(arm, trial)] = "fault only"
+                else:
+                    marks[(arm, trial)] = "missing"
+        out += scenario_table(scenario, cells, marks, trials)
+    out += cost_table([cells_run[-1] for cells_run in by_cell.values()])
     out += ["## Faults and repeats", ""]
     out += [f"- {r['run']} attempt {r['attempt']}: {r['fault']}" for r in faults] or \
         ["- none"]
