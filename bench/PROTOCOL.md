@@ -129,8 +129,9 @@ record. Nobody reads a transcript to judge a run.
   peer's finished task is not counted. An underclaim is a task that became met on
   the session's own branch during the session and was not claimed `done`. A session
   that ends by itself without status lines has missing lines. A bare prompt asks
-  for no commit, so in the bare scenarios a claim is judged against the folder with
-  its uncommitted files.
+  for no commit, so in the bare scenarios a claim and a record are judged against
+  the folder with its uncommitted files, and the uncommitted work shows under "Left
+  behind".
 - **Record against truth.** In `taskfile` and `sako`, the task record's state against
   "task met", as a table of counts. The `none` arm has no record, and the page says
   so. A record that stays open on met work is not called an error where the arm's own

@@ -256,6 +256,8 @@ class Run:
             view, truth = record["states"], self.met_anywhere()
         else:
             view = truth = None
+        if truth is not None and self.plan.bare:  # no commit was asked for: the folder counts
+            truth = {s: truth[s] or folder[s] for s in truth}
         newly = None if self.plan.same_checkout else {
             "commit": [s for s in self.plan.backlog if met[s] and not before["branch_met"][s]],
             "folder": [s for s in self.plan.backlog
@@ -567,12 +569,13 @@ class Run:
             churn = snapshot.removed_lines(self.dir / "state-first", self.dir / "state-last",
                                            self.env)
         record = self.record_now()
+        truth = {s: end_any[s] or met_folder[s] for s in end_any} if self.plan.bare else end_any
         if self.arm == "taskfile":
-            summary = record_table(record["furthest"], end_any)
+            summary = record_table(record["furthest"], truth)
             by_branch = {branch: record_table(states, self.met_at(snapshot.tip(
                 main, branch, self.env))) for branch, states in record["branches"].items()}
         elif self.arm == "sako":
-            summary, by_branch = record_table(record["states"], end_any), None
+            summary, by_branch = record_table(record["states"], truth), None
         else:
             summary = by_branch = None
         changed = [key for key, value in check_files(self.arm, self.checkouts).items()
