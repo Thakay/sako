@@ -42,7 +42,8 @@ one that holds `CLAUDE.md`, `AGENTS.md` or `.claude` is refused.
 ## Records
 
 `sessions.jsonl` has a line per session, `runs.jsonl` one per run or fault with its
-configuration and every measure, and `attempts.jsonl` one per start. The report refuses a
+configuration and every measure, and `attempts.jsonl` one per start. `REPORT.md` is what
+`run.py report` prints from the scored records. The report refuses a
 folder that mixes pilot and scored records. A session the harness ended has no result, so
 its cost is a marked estimate, about a tenth low in the live checks. Transcripts and
 prompts go only to `--private`, outside this folder, as they hold machine paths, session
