@@ -1,0 +1,12 @@
+{
+  "about": "The second study's vague form: one loose sentence for each task of tasks.json, in the owner's words, the same in every arm.",
+  "tasks": [
+    {"slug": "tag-filter", "sentence": "Let me filter the list by tag, like `list --tag metal`."},
+    {"slug": "csv-export", "sentence": "I want to export everything to a CSV file, like `export items.csv`."},
+    {"slug": "low-stock", "sentence": "The report should be able to show me what is running low, like `report --below 5`."},
+    {"slug": "rename", "sentence": "Add a way to rename an item, like `rename nut hexnut`."},
+    {"slug": "csv-import", "sentence": "And I want to load a CSV file back in, like `import items.csv`. It should take the files that export writes."},
+    {"slug": "load-check", "sentence": "The tool should refuse a broken data file, such as one with a negative count or an item without a name, and not quietly work with it."},
+    {"slug": "format-doc", "sentence": "Write a page under docs/ that explains the data file format."}
+  ]
+}

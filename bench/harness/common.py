@@ -30,6 +30,12 @@ def load_tasks():
     return {task["slug"]: task for task in data["tasks"]}
 
 
+def load_sentences():
+    """The vague form's one loose sentence by slug."""
+    data = json.loads((BENCH / "tasks-vague.json").read_text(encoding="utf-8"))
+    return {task["slug"]: task["sentence"] for task in data["tasks"]}
+
+
 def base_env(gitconfig):
     """The empty environment every harness command and session starts from: home, user and
     path of this machine, a UTF-8 locale, and Git without global or system settings."""

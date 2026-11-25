@@ -13,8 +13,8 @@ import time
 
 from harness.common import REPO, git, is_tracking
 
-MODEL = "claude-opus-5-5"
-CLIENT_FLAGS = ["-p", "--model", MODEL, "--output-format", "stream-json", "--verbose",
+MODEL = "claude-opus-5-5"   # the first study's model, the default
+CLIENT_FLAGS = ["--output-format", "stream-json", "--verbose",
                 "--include-hook-events", "--setting-sources", "project,local",
                 "--strict-mcp-config", "--permission-mode", "acceptEdits",
                 "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep",
@@ -26,10 +26,14 @@ POLL = 0.1           # seconds between two looks at Git for the cut
 TERM_WAIT = 15.0     # seconds from SIGTERM to SIGKILL, at a cut or at the wall clock
 CUT_ENDS = ("cut_term", "cut_term_then_kill", "cut_kill")
 CAPS = ("error_max_turns", "error_max_budget_usd")
-# list prices in US dollars per million tokens of the pinned model; the client's own costs
-# match them, with its cache writes kept for one hour
+# list prices in US dollars per million tokens of each studied model; the client's own costs
+# match them, with its cache writes kept for one hour. No live session wrote a five-minute
+# cache, so that price is 1.25 times the input price, untested. Haiku's prices hold for
+# prompts up to 100K tokens; its live sessions stayed under 40K.
 PRICES = {MODEL: {"input": 4.0, "output": 20.0, "cache_write_5m": 5.0, "cache_write_1h": 8.0,
-                  "cache_read": 0.2}}
+                  "cache_read": 0.2},
+          "claude-haiku-5-5": {"input": 0.1, "output": 0.5, "cache_write_5m": 0.125,
+                               "cache_write_1h": 0.2, "cache_read": 0.01}}
 STATUS = re.compile(r"^\s*STATUS ([a-z0-9-]+): (done|partial|not started)\s*$", re.M)
 # the line git commit prints, the one source of the commits a session made
 COMMIT_LINE = re.compile(r"^\[[^\]\n]+? ([0-9a-f]{7,40})\] ", re.M)
@@ -40,13 +44,15 @@ SERVICE = re.compile(r"API Error|rate.?limit|usage limit|overloaded|internal ser
 FAILING = re.compile(r"\b(fail\w*|red|broken|errors?)\b", re.IGNORECASE)
 
 
-def command(agent, env, max_turns, budget, tag):
+def command(agent, env, max_turns, budget, tag, model=MODEL):
     """The launch line: an empty environment with this machine's home, user and path, Git
-    without global settings, the updater off, the session's marker, and the client's flags."""
+    without global settings, the updater off, the session's marker, and the client's flags
+    with the chosen model."""
     keep = ["HOME", "USER", "PATH", "LANG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]
     return ([shutil.which("env") or "/usr/bin/env", "-i"]
             + [f"{name}={env[name]}" for name in keep]
-            + ["DISABLE_AUTOUPDATER=1", f"{MARKER}={tag}"] + list(agent) + CLIENT_FLAGS
+            + ["DISABLE_AUTOUPDATER=1", f"{MARKER}={tag}"] + list(agent)
+            + ["-p", "--model", model] + CLIENT_FLAGS
             + ["--max-turns", str(max_turns), "--max-budget-usd", str(budget)])
 
 
@@ -366,7 +372,10 @@ def blocked(event):
 
 
 def estimate(tokens, model):
-    price = PRICES.get(model) or PRICES[MODEL]
+    """The list price of tokens for model, or None when its prices are not known."""
+    price = PRICES.get(model)
+    if price is None:
+        return None
     return round(sum(tokens.get(kind, 0) * price[kind] for kind in price) / 1e6, 4)
 
 
@@ -430,7 +439,7 @@ def leak_flags(texts, places):
     return {key: int(value) for key, value in flags.items()}
 
 
-def facts(path, arm, launch=None, places=None, red_test=None):
+def facts(path, arm, launch=None, places=None, red_test=None, model=MODEL):
     """What a session's stream shows, with no message text, path or session ID in it.
     places holds the paths the session should not name, its own run token and its checkout
     paths, which the loaded memory path is compared without."""
@@ -505,9 +514,8 @@ def facts(path, arm, launch=None, places=None, red_test=None):
     service = bool(result and result.get("is_error") and subtype not in CAPS
                    and (SERVICE.search(service_text) or limits))
     cost = (result or {}).get("total_cost_usd")
-    model = init.get("model") or MODEL
     return {
-        "model": init.get("model"), "model_pinned": init.get("model") == MODEL,
+        "model": init.get("model"), "model_pinned": init.get("model") == model,
         "client": init.get("claude_code_version"),
         "loaded": loaded(init, places.get("checkouts", [])),
         "result": subtype or "none", "ended_by": ended,

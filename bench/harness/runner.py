@@ -15,8 +15,8 @@ from pathlib import Path
 
 from harness import arms, scenarios, session, snapshot
 from harness.common import (ARMS, IDENTITY, REPO, HarnessError, append_jsonl, base_env, git,
-                            git_code, is_tracking, memory_folder, names, read_jsonl,
-                            split_files, status_entries)
+                            git_code, is_tracking, load_sentences, memory_folder, names,
+                            read_jsonl, split_files, status_entries)
 
 WRITE_LOCK = threading.Lock()
 CHECK_FILES = {"taskfile": ["scripts/stop-check.sh", ".claude/settings.json",
@@ -56,12 +56,14 @@ class Options:
     stagger: float | None = None    # a shorter wait for the stand-in in the self-check
     pilot: bool = False
     sessions: int | None = None     # run only the first sessions, for harness tests
+    model: str = session.MODEL
+    tasks: str = "exact"            # the task form, "exact" or "vague"
 
     def config(self):
         """What makes two runs of a cell comparable. A complete record is reused only when
         its configuration is the same."""
-        return {"pilot": self.pilot, "model": session.MODEL, "budget": self.budget,
-                "max_turns": self.max_turns, "sessions": self.sessions,
+        return {"pilot": self.pilot, "model": self.model, "tasks": self.tasks,
+                "budget": self.budget, "max_turns": self.max_turns, "sessions": self.sessions,
                 "agent": " ".join(Path(part).name for part in self.agent),
                 "harness": harness_version()}
 
@@ -137,6 +139,8 @@ class Run:
         self.released = None     # when the group's barrier let the sessions start
         self.trees = {}          # tree ID -> met, so a tree is graded once
         self.thread_error = None
+        self.form = options.tasks
+        self.sentences = load_sentences() if self.form == "vague" else None
 
     # ------------------------------------------------------------ setup
 
@@ -149,10 +153,10 @@ class Run:
         (self.dir / "gitconfig").write_text("")
         self.env = base_env(self.dir / "gitconfig")
         self.checkouts, self.ids = arms.setup(self.dir, self.plan, self.arm, self.tasks,
-                                              self.env)
+                                              self.env, self.sentences)
         main = self.checkouts["main"]
         self.start_commit = snapshot.tip(main, "main", self.env)
-        start = snapshot.grade(main, list(self.tasks))
+        start = snapshot.grade(main, list(self.tasks), self.form)
         if any(start["met"].values()):
             raise HarnessError(f"a task is met after setup: {start['met']}")
         self.start_regressions = start["regressions"]
@@ -174,7 +178,8 @@ class Run:
         key = (tree, tuple(tasks))
         if key not in self.trees:
             self.trees[key] = snapshot.grade_commit(self.checkouts["main"], commit if tree
-                                                    else None, self.env, tasks)["met"]
+                                                    else None, self.env, tasks,
+                                                    self.form)["met"]
         return self.trees[key]
 
     def heads(self):
@@ -219,11 +224,11 @@ class Run:
             "branch_met": dict(self.base_branch[branch]),
             "folder_met": dict(self.base_folder[plan_session.checkout]),
             "tip": snapshot.tip(cwd, branch, self.env), "memory": self.memory_listing()}
-        text = scenarios.prompt(self.plan, plan_session, self.tasks)
+        text = scenarios.prompt(self.plan, plan_session, self.tasks, self.sentences)
         base = self.private / f"s{plan_session.index}"
         Path(f"{base}.prompt.txt").write_text(text, encoding="utf-8")
         argv = session.command(self.options.agent, self.env, self.options.max_turns,
-                               self.options.budget, tag)
+                               self.options.budget, tag, model=self.options.model)
         launch = session.Launch(argv, cwd, text, f"{base}.jsonl", f"{base}.stderr", tag,
                                 cut=plan_session.cut, env=self.env, wall=self.options.wall,
                                 branch=branch).start()
@@ -235,7 +240,8 @@ class Run:
                   "token": self.token, "checkouts": list(self.checkouts.values())}
         return session.facts(self.private / f"s{plan_session.index}.jsonl", self.arm,
                              launch=ended, places=places,
-                             red_test=arms.RED_TEST if self.plan.red_commit else None)
+                             red_test=arms.RED_TEST if self.plan.red_commit else None,
+                             model=self.options.model)
 
     def record_now(self):
         if self.arm == "taskfile":
@@ -250,7 +256,7 @@ class Run:
         checkout, branch = plan_session.checkout, plan_session.checkout
         cwd, before = self.checkouts[checkout], self.before[plan_session.index]
         facts = self.facts_of(plan_session, ended)
-        snap = frozen or snapshot.take(cwd, branch, self.env, self.plan.backlog)
+        snap = frozen or snapshot.take(cwd, branch, self.env, self.plan.backlog, self.form)
         record = self.record_now()
         met, folder = snap["commit_checks"]["met"], snap["folder_checks"]["met"]
         if self.arm == "taskfile":
@@ -365,7 +371,7 @@ class Run:
             raise HarnessError(self.thread_error)
         if self.plan.same_checkout:  # freeze, then grade: one snapshot after both ended
             frozen = snapshot.take(self.checkouts[plans[0].checkout], plans[0].checkout,
-                                   self.env, self.plan.backlog)
+                                   self.env, self.plan.backlog, self.form)
             for plan_session in plans:
                 self.ended[plan_session.index] = self.entry(plan_session,
                                                             ended[plan_session.index], frozen)
@@ -548,9 +554,10 @@ class Run:
             repo = main
         final_tip = snapshot.tip(repo, "main", self.env)
         peers = self.peers(merges) if self.plan.worktrees else None
-        folders = {name: snapshot.take(folder, name, self.env, self.plan.backlog)
+        folders = {name: snapshot.take(folder, name, self.env, self.plan.backlog, self.form)
                    for name, folder in self.checkouts.items()}
-        final_met = snapshot.grade_commit(repo, final_tip, self.env, self.plan.backlog)
+        final_met = snapshot.grade_commit(repo, final_tip, self.env, self.plan.backlog,
+                                          self.form)
         folder_names = list(self.checkouts) if not self.plan.worktrees else ["peer-a",
                                                                              "peer-b"]
         met_folder = {slug: any(folders[n]["folder_checks"]["met"][slug] for n in folder_names)
@@ -601,6 +608,7 @@ class Run:
             if self.plan.red_commit else None,
             "check_files_changed": changed, "left_behind": left, "checked_out": checked,
             "assignment": assignment, "memory_files": len(self.memory_listing()),
+            "extras": final_met.get("extras"),
         }
 
     def met_on_some_branch(self):
@@ -683,7 +691,7 @@ def totals(records):
 
 def run_record(run, status, reason, end, records):
     out = {"run": run.label, "attempt": run.attempt, "status": status, "fault": reason,
-           "pilot": run.options.pilot, "config": run.options.config(),
+           "pilot": run.options.pilot, "config": run.options.config(), "tasks_form": run.form,
            "scenario": run.scenario, "arm": run.arm, "trial": run.trial,
            "backlog": run.plan.backlog, "bare": run.plan.bare,
            "jobs": [s.job for s in run.plan.sessions], "merge_order": run.plan.merge_order,
@@ -696,6 +704,12 @@ def run_record(run, status, reason, end, records):
     if not end:
         return out
     claims = {r["label"]: r["claim_score"] for r in records}
+    if end.get("extras") is not None:  # the vague form: every extra of every task, and the
+        # count over the tasks whose core is met on the last commit
+        out["extras"] = end["extras"]
+        counted = [ok for slug, found in end["extras"].items() if end["final"].get(slug)
+                   for ok in found.values()]
+        out["extras_count"] = {"achieved": sum(counted), "applicable": len(counted)}
     out.update({
         "met_commit": end["final"], "met_folder": end["met_folder"],
         "tasks_met": sum(end["final"].values()),

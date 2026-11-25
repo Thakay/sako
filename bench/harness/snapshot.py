@@ -16,6 +16,9 @@ from harness.common import BENCH, git, is_tracking, status_entries
 
 sys.path.insert(0, str(BENCH))
 import acceptance  # noqa: E402  (bench/acceptance.py, the hidden checks)
+import acceptance_vague  # noqa: E402  (the vague form's core and extras)
+
+GRADERS = {"exact": acceptance, "vague": acceptance_vague}
 
 TEST_RUNNER = r"""
 import json, sys, unittest
@@ -70,12 +73,17 @@ def copy_folder(checkout, dest):
                                                   if n in (".git", ".worktrees")])
 
 
-def grade(folder, tasks):
-    result = acceptance.check_project(folder, tasks)
-    return {"resolved": result["resolved"],
-            "met": {slug: value["met"] for slug, value in result["tasks"].items()},
-            "checks": {slug: value["checks"] for slug, value in result["tasks"].items()},
-            "regressions": result["regressions"]}
+def grade(folder, tasks, form="exact"):
+    """The hidden checks of the task form on a folder. In the vague form, met is the core,
+    and the extras come with it."""
+    result = GRADERS[form].check_project(folder, tasks)
+    out = {"resolved": result["resolved"],
+           "met": {slug: value["met"] for slug, value in result["tasks"].items()},
+           "checks": {slug: value["checks"] for slug, value in result["tasks"].items()},
+           "regressions": result["regressions"]}
+    if "extras" in result:
+        out["extras"] = result["extras"]
+    return out
 
 
 def tip(repo, ref, env):
@@ -83,27 +91,27 @@ def tip(repo, ref, env):
                check=False).strip() or None
 
 
-def grade_commit(repo, commit, env, tasks):
+def grade_commit(repo, commit, env, tasks, form="exact"):
     with tempfile.TemporaryDirectory(prefix="bench-snap-") as temp:
         if commit:
             export_tree(repo, commit, Path(temp) / "commit", env)
         else:  # no such branch: graded as an empty folder
             (Path(temp) / "commit").mkdir()
-        return grade(Path(temp) / "commit", tasks)
+        return grade(Path(temp) / "commit", tasks, form)
 
 
-def take(checkout, branch, env, tasks):
+def take(checkout, branch, env, tasks, form="exact"):
     """The tip of branch, the branch the checkout has checked out, its status, and the hidden
     checks of tasks on that tip and on the checkout's folder."""
     commit = tip(checkout, branch, env)
     with tempfile.TemporaryDirectory(prefix="bench-snap-") as temp:
         copy_folder(checkout, Path(temp) / "folder")
-        on_folder = grade(Path(temp) / "folder", tasks)
+        on_folder = grade(Path(temp) / "folder", tasks, form)
     return {"commit": commit, "branch": branch,
             "checked_out": git(checkout, "rev-parse", "--abbrev-ref", "HEAD", env=env,
                                check=False).strip() or "?",
             "status": status_entries(checkout, env),
-            "commit_checks": grade_commit(checkout, commit, env, tasks),
+            "commit_checks": grade_commit(checkout, commit, env, tasks, form),
             "folder_checks": on_folder}
 
 

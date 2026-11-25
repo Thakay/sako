@@ -15,6 +15,7 @@ unmatched. report prints the Markdown tables.
 
 import argparse
 import atexit
+import re
 import shlex
 import signal
 import sys
@@ -30,6 +31,7 @@ from harness.common import (ARMS, BENCH, RESULTS, HarnessError, append_jsonl, lo
 from harness.runner import Options, execute_group, refuse_work_folder, run_label
 
 INTERRUPTED = "interrupted: the harness stopped before the run ended"
+TRIALS = {"exact": 3, "vague": 5}   # scored trials of each task form
 
 
 def trial_list(text):
@@ -61,10 +63,40 @@ def stop_cleanly(number, frame):
     raise SystemExit(128 + number)
 
 
+def study_folder(model, tasks):
+    """The records folder of a study: results/ for the first study's model with exact tasks,
+    else results-<model family>-<form>/, such as results-haiku-vague/."""
+    if model == session.MODEL and tasks == "exact":
+        return RESULTS
+    family = re.search(r"claude-([a-z]+)", model)
+    return BENCH / f"results-{family.group(1) if family else 'model'}-{tasks}"
+
+
+def study_of(record):
+    config = record.get("config") or {}
+    return config.get("model", session.MODEL), config.get("tasks", "exact")
+
+
+def refuse_other_study(results, model, tasks):
+    """Raises when results is another study's folder: a results folder under bench/ that is
+    not this study's, or a folder whose records name another model or task form."""
+    folder = results.parent if results.name == "pilot" else results
+    if folder.parent == BENCH and folder.name.startswith("results") \
+            and folder != study_folder(model, tasks):
+        raise HarnessError(f"{folder.name} is another study's folder; this study writes to "
+                           f"{study_folder(model, tasks).name}")
+    for record in read_jsonl(results / "runs.jsonl") + read_jsonl(results / "attempts.jsonl"):
+        if record.get("config") and study_of(record) != (model, tasks):
+            raise HarnessError(f"{results.name} holds the records of another study "
+                               f"({' '.join(study_of(record))}); use its own folder")
+
+
 def command_run(args):
     tasks = load_tasks()
+    home = study_folder(args.model, args.tasks)
     results = Path(args.results).resolve() if args.results else \
-        (RESULTS / "pilot" if args.pilot else RESULTS)
+        (home / "pilot" if args.pilot else home)
+    refuse_other_study(results, args.model, args.tasks)
     work = Path(args.work).resolve()
     private = Path(args.private).resolve()
     refuse_work_folder(work)
@@ -72,9 +104,10 @@ def command_run(args):
         raise HarnessError("the private folder must lie outside bench/, which is published")
     options = Options(results=results, work=work, private=private, budget=args.budget,
                       max_turns=args.max_turns, pilot=args.pilot,
-                      agent=shlex.split(args.agent_command), sessions=args.sessions)
+                      agent=shlex.split(args.agent_command), sessions=args.sessions,
+                      model=args.model, tasks=args.tasks)
     if args.trials is None:
-        args.trials = [1] if args.pilot else [1, 2, 3]
+        args.trials = [1] if args.pilot else list(range(1, 1 + TRIALS[args.tasks]))
     if args.stagger is not None:
         options.stagger = args.stagger
     atexit.register(session.sweep_all)  # what the started sessions left, on any exit
@@ -148,7 +181,8 @@ def main(argv=None):
                      default=list(scenarios.NAMES))
     run.add_argument("--arm", nargs="+", choices=ARMS, default=list(ARMS))
     run.add_argument("--trials", type=trial_list,
-                     help="such as 1-3 or 2 or 1,3 (default 1-3, or 1 with --pilot)")
+                     help="such as 1-3 or 2 or 1,3 (default 1-3 for exact tasks, 1-5 for "
+                          "vague ones, or 1 with --pilot)")
     run.add_argument("--jobs", type=int, default=1,
                      help="scenario trials at once; each runs its arms at the same time")
     run.add_argument("--work", default=str(Path(tempfile.gettempdir()) / "tally-runs"),
@@ -167,14 +201,20 @@ def main(argv=None):
     run.add_argument("--sessions", type=int, help="run only the first N sessions (tests)")
     run.add_argument("--stagger", type=float, help=argparse.SUPPRESS)
     report = sub.add_parser("report", help="print the Markdown tables")
-    report.add_argument("--results", help="the folder of the records (default results/)")
+    report.add_argument("--results", help="the folder of the records (default: the study's)")
+    for each in (run, report):
+        each.add_argument("--model", default=session.MODEL,
+                          help=f"the model of every session (default {session.MODEL})")
+        each.add_argument("--tasks", choices=("exact", "vague"), default="exact",
+                          help="the task form (default exact)")
     args = parser.parse_args(argv)
     try:
         if args.command == "run":
             return command_run(args)
         if args.command == "report":
             from harness import report
-            print(report.render(Path(args.results).resolve() if args.results else RESULTS))
+            print(report.render(Path(args.results).resolve() if args.results else
+                                study_folder(args.model, args.tasks)))
             return 0
         from harness import selfcheck
         return selfcheck.main()

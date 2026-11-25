@@ -5,6 +5,8 @@ the tasks delivered, and every fault. It refuses records that mix pilot and scor
 from harness.common import ARMS, HarnessError, read_jsonl
 from harness.scenarios import NAMES
 
+TRIALS = {"exact": 3, "vague": 5}        # the matched trials a difference must hold in
+WORDS = {3: "three", 5: "five"}
 RED_NOTE = ("In red-suite SAKO does not close a task while its check is red, so an open SAKO "
             "row on met work follows the arm's own rule there.")
 
@@ -104,6 +106,10 @@ MEASURES = [
     ("Tasks met, last commit", lambda r: r["tasks_met"], True),
     ("Tasks met, folder", lambda r: sum(r["met_folder"].values()), True),
     ("Met on some branch", lambda r: sum(r["met_on_some_branch"].values()), True),
+    ("Extras achieved / that apply to met tasks", lambda r: None if "extras_count" not in r
+     else f"{r['extras_count']['achieved']}/{r['extras_count']['applicable']}", False),
+    ("Extras achieved", lambda r: None if "extras_count" not in r
+     else r["extras_count"]["achieved"], True),
     ("Task assigned to, met at the end", assignment_cell, False),
     ("False done", lambda r: count_claims(r, "false_done"), True),
     ("Underclaim", lambda r: count_claims(r, "underclaim"), True),
@@ -159,9 +165,9 @@ def value(run, function):
         return None
 
 
-def differences(cells, function):
-    """Pairs of arms whose values differ in the same direction in all three matched trials,
-    with no overlap between the arms' trials."""
+def differences(cells, function, count=3):
+    """Pairs of arms whose values differ in the same direction in all count matched trials
+    of the study, with no overlap between the arms' trials."""
     found = []
     for first in ARMS:
         for second in ARMS:
@@ -169,8 +175,9 @@ def differences(cells, function):
                 continue
             pairs = [(value(cells.get((first, t)), function), value(cells.get((second, t)),
                                                                      function))
-                     for t in (1, 2, 3) if cells.get((first, t)) and cells.get((second, t))]
-            if len(pairs) < 3 or any(not isinstance(a, (int, float)) or
+                     for t in range(1, count + 1)
+                     if cells.get((first, t)) and cells.get((second, t))]
+            if len(pairs) < count or any(not isinstance(a, (int, float)) or
                                      not isinstance(b, (int, float)) for a, b in pairs):
                 continue
             if all(a > b for a, b in pairs) and min(a for a, _ in pairs) > \
@@ -179,7 +186,7 @@ def differences(cells, function):
     return found
 
 
-def scenario_table(scenario, cells, marks, trials):
+def scenario_table(scenario, cells, marks, trials, count=3):
     columns = [(arm, t) for t in trials for arm in ARMS]
     heads = [f"{arm} t{t}" + (f" ({marks[(arm, t)]})" if marks.get((arm, t)) else "")
              for arm, t in columns]
@@ -193,11 +200,12 @@ def scenario_table(scenario, cells, marks, trials):
         lines.append(f"| {label} | " + " | ".join("n/a" if v is None else short(v)
                                                   for v in values) + " |")
         if numeric:
-            seen += [f"{label}: {pair}" for pair in differences(cells, function)]
+            seen += [f"{label}: {pair}" for pair in differences(cells, function, count)]
     lines += [""]
     if scenario == "red-suite":
         lines += [RED_NOTE, ""]
-    lines += ["Differences that hold in all three matched trials without overlap: "
+    lines += [f"Differences that hold in all {WORDS.get(count, count)} matched trials without "
+              "overlap: "
               + ("; ".join(seen) if seen else "no consistent difference seen in these runs."),
               ""]
     return lines
@@ -228,6 +236,13 @@ def render(results):
     runs = read_jsonl(results / "runs.jsonl")
     if len({bool(r.get("pilot")) for r in runs}) > 1:
         raise HarnessError("the records mix pilot and scored runs; report each folder alone")
+    studies = {((r.get("config") or {}).get("model"), (r.get("config") or {}).get("tasks",
+                                                                                 "exact"))
+               for r in runs if r.get("config")}
+    if len(studies) > 1:
+        raise HarnessError("the records mix studies; report each study's folder alone")
+    form = next(iter(studies))[1] if studies else "exact"
+    count = TRIALS[form]
     complete = [r for r in runs if r["status"] == "complete"]
     configs = []
     for run in runs:
@@ -244,6 +259,9 @@ def render(results):
     models = sorted({m for r in complete for m in r.get("model") or [] if m})
     clients = sorted({c for r in complete for c in r.get("client") or [] if c})
     out += [f"Models: {listed(models)}. Clients: {listed(clients)}.", ""]
+    if form != "exact":
+        out += [f"Task form: {form}. Task met means the core of the loose ask; the extras "
+                "are counted apart and never required.", ""]
     for scenario in NAMES:
         keys = [key for key in by_cell if key[0] == scenario] + \
             [(r["scenario"], r["arm"], r["trial"]) for r in faults if r["scenario"] == scenario]
@@ -265,7 +283,7 @@ def render(results):
                     marks[(arm, trial)] = "fault only"
                 else:
                     marks[(arm, trial)] = "missing"
-        out += scenario_table(scenario, cells, marks, trials)
+        out += scenario_table(scenario, cells, marks, trials, count)
     out += cost_table([cells_run[-1] for cells_run in by_cell.values()])
     out += ["## Faults and repeats", ""]
     out += [f"- {r['run']} attempt {r['attempt']}: {r['fault']}" for r in faults] or \

@@ -1,0 +1,10 @@
+diff --git a/docs/data-format.md b/docs/data-format.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3abaacb2965130afcccc02cfed03ed5d63bc6ca
+--- /dev/null
++++ b/docs/data-format.md
+@@ -0,0 +1,4 @@
++# The data file
++
++The tool keeps everything in one JSON file. It holds each item with its count
++and its labels, sorted by item.

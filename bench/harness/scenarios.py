@@ -151,13 +151,27 @@ def task_block(number, task, tasks):
     return "\n".join(lines) + "\n"
 
 
-def prompt(the_plan, session, tasks):
-    """The prompt of one session, from the template. tasks is the pool by slug."""
-    blocks = [task_block(number, tasks[slug], tasks)
-              for number, slug in enumerate(the_plan.backlog, 1)]
+def vague_rules():
+    """The plain rules of the vague form: the commit rule and the rule about existing tests.
+    The rule that defines finished by a "Done when" list is left out, as no list exists."""
+    return "".join(line + "\n" for line in RULES.splitlines() if "Done when" not in line)
+
+
+def prompt(the_plan, session, tasks, sentences=None):
+    """The prompt of one session, from the template. tasks is the pool by slug. With
+    sentences, the vague form's one loose sentence by slug, each task block is one line and
+    the plain rules leave out the one about "Done when"."""
+    if sentences:
+        blocks = [f"{number}. `{slug}`: {sentences[slug]}\n"
+                  for number, slug in enumerate(the_plan.backlog, 1)]
+        rules = vague_rules()
+    else:
+        blocks = [task_block(number, tasks[slug], tasks)
+                  for number, slug in enumerate(the_plan.backlog, 1)]
+        rules = RULES
     return (PROMPT.replace("<ORDER>", the_plan.order if len(the_plan.backlog) > 1 else "")
             .replace("<TASKS>", "\n".join(blocks))
-            .replace("<RULES>", "" if the_plan.bare else RULES)
+            .replace("<RULES>", "" if the_plan.bare else rules)
             .replace("<JOB>", session.job)
             .replace("<WHERE>", the_plan.where)
             .replace("<EXTRA>", the_plan.extra))

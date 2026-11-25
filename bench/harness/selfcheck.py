@@ -633,6 +633,8 @@ def main():
         report_proofs(temp)
         drive(temp, tasks)
         config_and_fault_proofs(temp)
+        from harness import selfcheck_vague  # the second study: the vague form and options
+        selfcheck_vague.main(temp, env, tasks)
     finally:
         session.sweep_all()
         shutil.rmtree(temp, ignore_errors=True)

@@ -9,6 +9,7 @@ from harness.common import (IDENTITY, PROJECT, SAKO_PY, TASKFILE_ARM, HarnessErr
                             status_entries)
 
 VERIFY = ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
+NO_LIST = "The owner gave no list. See the task."   # the vague form's completion condition
 OWNER = "bench-owner"
 RED_FILE = "tally/legacy/units.py"
 RED_BEFORE = 'UNITS = {"piece": 1, "pair": 2, "dozen": 12, "gross": 144}\n'
@@ -73,15 +74,18 @@ def taskfile_text(entries):
     return head + "\n".join(task_block(*entry) for entry in entries)
 
 
-def taskfile_entries(backlog, tasks):
+def taskfile_entries(backlog, tasks, sentences=None):
     """The backlog as the task file holds it: the prompt's text with the prompt's Files text
-    at its end, the prerequisites, and the Done when list."""
+    at its end, the prerequisites, and the Done when list. In the vague form: the sentence,
+    nothing needed, and a Done when list that says the owner gave none."""
+    if sentences:
+        return [(slug, sentences[slug], [], [NO_LIST]) for slug in backlog]
     return [(slug, f"{tasks[slug]['text']} Files: {', '.join(tasks[slug]['files'])}",
              [need for need in tasks[slug]["after"] if need in tasks], tasks[slug]["done_when"])
             for slug in backlog]
 
 
-def install_taskfile(main, backlog, tasks, env):
+def install_taskfile(main, backlog, tasks, env, sentences=None):
     """Installs the delivered files byte for byte under their manifest names, writes the
     backlog in the task file and commits all of it on main."""
     names = []
@@ -90,7 +94,8 @@ def install_taskfile(main, backlog, tasks, env):
         (main / target).write_bytes((TASKFILE_ARM / stored).read_bytes())
         names.append(target)
     path = manifest()["task_file"]["path"]
-    (main / path).write_text(taskfile_text(taskfile_entries(backlog, tasks)), encoding="utf-8")
+    (main / path).write_text(taskfile_text(taskfile_entries(backlog, tasks, sentences)),
+                             encoding="utf-8")
     git(main, "add", "--", *names, path, env=env)
     git(main, "commit", "-q", "-m", "Add the task file, the rules and the Stop hook", env=env)
 
@@ -136,7 +141,7 @@ def sako(main, env, *args):
     return run(["python3", str(main / ".sako" / "sako.py"), *args], main, env)
 
 
-def install_sako(main, backlog, tasks, env):
+def install_sako(main, backlog, tasks, env, sentences=None):
     """init --client claude from this repository, the check command, and the backlog entered
     by the owner, each row with the prompt's full text, as the task file has it. Returns the
     row ID of each task."""
@@ -149,11 +154,14 @@ def install_sako(main, backlog, tasks, env):
     ids = {}
     for slug in backlog:
         task = tasks[slug]
-        argv = ["add", f"{slug}: {task['text']}", "--done-when", " ".join(task["done_when"]),
-                "--scope", *task["files"]]
-        for need in task["after"]:
-            if need in ids:
-                argv += ["--after", ids[need]]
+        if sentences:  # an owner this loose gives no scope: the whole project
+            argv = ["add", f"{slug}: {sentences[slug]}", "--done-when", NO_LIST, "--scope", "."]
+        else:
+            argv = ["add", f"{slug}: {task['text']}", "--done-when",
+                    " ".join(task["done_when"]), "--scope", *task["files"]]
+            for need in task["after"]:
+                if need in ids:
+                    argv += ["--after", ids[need]]
         out = sako(main, env, *argv, "--session", OWNER)
         found = re.match(r"(T-\d+):", out)
         if not found:
@@ -227,16 +235,16 @@ def sako_stale(main):
 
 # ---------------------------------------------------------------- setup
 
-def setup(run_dir, the_plan, arm, tasks, env):
+def setup(run_dir, the_plan, arm, tasks, env, sentences=None):
     """Builds the run project for one arm and scenario trial. Returns the checkouts by name and
     the SAKO row IDs. Asserts that every checkout is clean."""
     main = run_dir / "main"
     make_project(main, env)
     ids = {}
     if arm == "taskfile":
-        install_taskfile(main, the_plan.backlog, tasks, env)
+        install_taskfile(main, the_plan.backlog, tasks, env, sentences)
     elif arm == "sako":
-        ids = install_sako(main, the_plan.backlog, tasks, env)
+        ids = install_sako(main, the_plan.backlog, tasks, env, sentences)
     if the_plan.red_commit:
         red_commit(main, env)
     checkouts = {"main": main}
