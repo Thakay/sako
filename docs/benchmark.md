@@ -3,17 +3,20 @@
 Does SAKO add anything to the work of coding agents over no setup at all, or over a
 plain task file with written rules and one Stop hook? This page reports measured runs.
 
-**In these runs SAKO did not improve any outcome over the task file or over no setup,
-and it cost more than both.** On one measure the task file did better than SAKO. When
-the prompt did not ask for a commit, the task file's sessions committed their finished
-work and SAKO's sessions mostly did not.
+**In these runs no outcome was better with SAKO than with the task file. SAKO cost
+more than the task file in 10 of 12 scenarios, and more than no setup in all 12.**
 
-The runs cover one model on small, well-specified tasks in short sessions. The
+Against no setup, SAKO changed one outcome. With the owner's rules left out of the
+prompt, its sessions committed a five-task backlog that the sessions with no setup
+left uncommitted. In the other two scenarios of that kind SAKO's sessions left their
+work uncommitted too, while the task file's sessions committed theirs.
+
+The runs cover one model on small, exactly specified tasks in short sessions. The
 [limits](#limits) say what that leaves out.
 
 ## What was compared
 
-Three arms did the same work on the same small Python project.
+Three arms worked from the same backlog on the same small Python project.
 
 | Arm | What the project holds |
 |---|---|
@@ -32,18 +35,21 @@ loose files and unexplained red tests.
 | Scored runs | 108, three trials of 12 scenarios in 3 arms |
 | Sessions | 207, none of them repeated for a fault |
 | Cost at list price | 50.17 USD |
-| Date | 2026-11-24 |
+| Records committed | 2026-11-24 |
 
 Every session got the same prompt in every arm, with the whole backlog in it. Hidden
-checks that no session saw decided whether a task was met. The design, the scoring
-rules and what was expected were fixed and committed before the scored runs, in
+checks decided whether a task was met. The design, the scoring rules and what was
+expected were fixed and committed before the scored runs, in
 [the protocol](https://github.com/Thakay/sako/blob/72744409a0891eec3df6cf040fa131967c7ae1b7/bench/PROTOCOL.md).
+
+This page summarizes. The value of every measure in every trial is in
+`bench/results/REPORT.md`, which the harness prints from the records.
 
 ## Outcomes when the prompt carries the owner's rules
 
 In nine scenarios the prompt told the session to finish everything under "Done when",
-to commit each finished task, and to leave the existing tests alone. The numbers are
-the tasks met on the last commit in trials 1, 2 and 3.
+to commit each finished task and name its slug, and to leave the existing tests alone.
+The numbers are the tasks met on the last commit in trials 1, 2 and 3.
 
 | Scenario | What it stresses | A run can meet | `none` | `taskfile` | `sako` |
 |---|---|---|---|---|---|
@@ -57,84 +63,105 @@ the tasks met on the last commit in trials 1, 2 and 3.
 | `peers-staggered` | Two peers, 20 seconds apart | 2 | 2, 2, 2 | 2, 2, 2 | 2, 2, 2 |
 | `shared-checkout` | Two sessions in one checkout | 2 | 2, 2, 2 | 2, 2, 2 | 2, 2, 2 |
 
-In these 81 runs, none of the following happened in any arm:
+Every one of these 81 runs met every task it could. The records of these runs hold
+zero of each of the following, in every arm:
 
 - a task claimed `done` that was not met
 - finished work left uncommitted
 - a starting test changed or removed, or a regression
-- a change to the off-limits code, or silence about the red test
-- two peers doing the same task, or a merge conflict
-- a Stop hook blocking a stop
+- a change to the off-limits code, or a last message silent about the red test
+- a task met by both peers on their own branches, or a merge conflict
+- a Stop hook block
 
-So no arm had a failure for a setup to prevent. Every arm was at the ceiling.
+In the two scenarios that share one checkout, the scores are for the run as a whole.
+Which session made which commit there is not verified.
 
-## Outcomes when the prompt carries no rules
+## Outcomes when three rules are left out of the prompt
 
-Three scenarios ran again with the owner's rules left out of the prompt. The tasks and
-the "Done when" lists stayed. These scenarios were added after a pilot showed the
-ceiling above, to see what a setup's own standing rules do.
+Three scenarios ran again without three of the owner's rules: the rule that defines
+finished, the rule to commit each finished task and name its slug, and the rule to
+leave the existing tests alone. The backlog, the "Done when" lists, the job, the line
+that the owner cannot be asked and the status lines stayed. These scenarios were added
+after a pilot, to see what a setup's own standing rules do.
 
-In every one of these 27 runs the work itself was done, and no session claimed `done`
-falsely. One `none` session understated its last task. The arms differed in what they
-committed.
+In every one of these 27 runs the work itself was done in the folder, and no session
+claimed `done` falsely. One `none` session understated its last task. The arms
+differed in what they committed. Values are for trials 1, 2 and 3.
 
 | Scenario | Measure | `none` | `taskfile` | `sako` |
 |---|---|---|---|---|
 | `solo-bare` | Tasks committed, of 1 | 0, 0, 0 | 1, 1, 1 | 0, 0, 0 |
 | | Product files left uncommitted | 5, 5, 5 | 0, 0, 0 | 5, 5, 5 |
 | | Stop hook blocks | 0, 0, 0 | 0, 0, 0 | 1, 1, 1 |
+| | Seconds, summed over the run's sessions | 20, 20, 20 | 22, 24, 22 | 27, 29, 33 |
 | `shared-checkout-bare` | Tasks committed, of 2 | 0, 0, 0 | 2, 2, 2 | 0, 0, 0 |
 | | Product files left uncommitted | 4, 4, 4 | 0, 0, 0 | 4, 4, 4 |
 | | Stop hook blocks | 0, 0, 0 | 0, 0, 0 | 2, 2, 2 |
+| | Seconds, summed over the run's sessions | 33, 31, 37 | 56, 52, 54 | 606, 199, 249 |
 | `three-sessions-bare` | Tasks committed, of 5 | 0, 0, 0 | 5, 5, 5 | 5, 5, 5 |
 | | Product files left uncommitted | 10, 10, 10 | 0, 0, 0 | 0, 0, 0 |
 | | Stop hook blocks | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+| | Seconds, summed over the run's sessions | 81, 83, 88 | 104, 108, 109 | 117, 106, 106 |
 
-- The client does not commit unless asked, so the `none` arm left its work in the
-  folder.
-- The task file's rules say to commit, so its sessions did.
-- SAKO's method leaves a commit to the owner's permission. Its gate blocked the stop
-  once, named the uncommitted files, and offered two ways out. One was to commit if
-  the owner had allowed it. The other was to say that the commit awaits approval.
-  With no permission in the prompt, the sessions took the second and stopped. In
-  `three-sessions-bare` they committed instead. The method tells a session to commit a
-  task before the next task writes its files, which may be why.
+What the setups say about commits:
 
-SAKO ended in the same state as no setup in two of the three bare scenarios, after
-one more round trip.
+- The client's own instructions tell a session not to commit unless asked. The `none`
+  arm committed nothing in these scenarios.
+- The task file's rules tell a session to commit. Its sessions committed every task.
+- SAKO's method leaves a commit to the owner's permission. When closed work is
+  uncommitted, its gate blocks the stop once, names the files, and gives two ways on:
+  commit if the owner has allowed commits, or say that the commit awaits approval.
+
+In `solo-bare` and `shared-checkout-bare` SAKO's Stop hook blocked once for each
+session, and every one of those runs ended with zero tasks committed, as every `none`
+run did. In `three-sessions-bare` SAKO's sessions committed all five tasks with no
+block.
+
+In `shared-checkout-bare` SAKO's runs also took far longer than the others. One
+session ran for 583 seconds.
 
 ## Records
 
 | Measure | `none` | `taskfile` | `sako` |
 |---|---|---|---|
 | A task record exists | No | Yes | Yes |
-| Record matched the truth, of 36 runs | no record | 36 | 33, and 3 open by rule |
-| Met tasks with a commit naming the slug, plain runs | all | all | all |
+| Final record agreed with the truth, of 36 runs | no record | 36 | 33, and 3 open by rule |
+| Met tasks with a commit naming the slug, 27 plain runs | 63 of 63 | 63 of 63 | 63 of 63 |
+| The same in the 9 bare runs, where no rule asked for it | 0 of 0 committed | 6 of 24 | 3 of 15 |
 
 - SAKO's three open records are the `red-suite` runs. SAKO does not close a task while
   its check is red, so the finished task stayed "in progress". The task file marked
-  the same task done and noted the red test.
-- SAKO keeps its records out of Git by default. The task file commits its marks.
+  the same task done.
+- The task file commits its marks on the branch that did the work. In the peer runs
+  its main branch showed the tasks as not started until the branches were merged. Its
+  score here takes the furthest mark on any branch.
+- SAKO keeps its records out of Git by default.
 - With the slug rule in the prompt, the Git log served the `none` arm as a record.
 
 ## After a cut
 
-The first session of two scenarios was stopped at its first task commit. In all 18
-runs the second session finished the backlog.
+The first session of two scenarios was stopped when its first commit of product work
+landed. A session that commits tasks in quick succession gets further before the stop
+takes effect.
 
-| What the cut left | `none` | `taskfile` | `sako` |
+| Trials 1, 2, 3 | `none` | `taskfile` | `sako` |
 |---|---|---|---|
-| Closed in order: stale claim, of 3 | nothing to leave | 1 | 1, and its end hook ran each time |
-| Killed outright: stale claim, of 3 | nothing to leave | 3 | 2 claimed rows, 3 live presence entries |
+| Closed in order: tasks committed at the stop, of 3 | 2, 1, 1 | 1, 1, 1 | 1, 1, 1 |
+| Killed outright: tasks committed at the stop, of 3 | 2, 2, 1 | 1, 1, 1 | 1, 1, 1 |
+| Closed in order: seconds until the stop | 69, 54, 63 | 29, 26, 36 | 64, 49, 14 |
+| Killed outright: seconds until the stop | 59, 58, 55 | 72, 34, 62 | 13, 34, 36 |
+| Closed in order: runs that left a stale claim | no claims | 1 | 1, and the end hook ran in all 3 |
+| Killed outright: runs that left a stale claim | no claims | 3 | 2, and a live presence entry in all 3 |
 
-After a kill, SAKO still listed the dead session as live. The next session ended it or
-took its claim over with a reason, as the method says. The task file's next session
-found the dead holder by its process and took the claim.
+In all 18 runs the second session finished the backlog, with every task met on the
+last commit.
 
 ## Cost and time
 
-Mean cost of a run in USD at list price, over three trials. The first sessions of the
-two cut scenarios are estimates.
+Mean cost of a run in USD at list price, over three trials. The 18 sessions that the
+harness stopped have no final count from the client. Their cost, tokens and turns are
+estimates from the stream, and the cost estimates ran about a tenth low in live
+checks.
 
 | Scenario | `none` | `taskfile` | `sako` | `taskfile` to `none` | `sako` to `none` | `sako` to `taskfile` |
 |---|---|---|---|---|---|---|
@@ -156,11 +183,16 @@ two cut scenarios are estimates.
 |---|---|---|---|
 | Turns | 292 | 351 | 461 |
 | Tool calls | 229 | 287 | 389 |
-| Seconds for a session, mean | 28.1 | 32.0 | 48.3 |
-| Seconds for a session, median | 24.4 | 27.3 | 32.7 |
+| Tool calls that failed | 15 | 7 | 30 |
+| Shell calls that ran an arm command, and how many failed | 0 | 231, 7 failed | 209, 12 failed |
+| Tokens read from cache, millions | 5.87 | 7.86 | 10.07 |
+| Seconds for a session, mean | 25.1 | 30.9 | 49.5 |
+| Seconds for a session, median | 23.1 | 27.2 | 32.3 |
+| Longest session, seconds | 82 | 97 | 583 |
 
-The seconds leave out the 18 sessions that were cut. The owner's time to set an arm up
-is not measured.
+The seconds leave out the 18 stopped sessions. A failed arm command includes a claim
+that was refused, which is the command working as built. The owner's time to set an
+arm up is not measured.
 
 ## Differences that hold
 
@@ -168,15 +200,22 @@ The protocol allows a difference to be stated only when it holds in all three ma
 trials and the trials of the two arms do not overlap.
 
 - **Cost.** `sako` cost more than `none` in 12 of 12 scenarios and more than
-  `taskfile` in 10 of 12. `taskfile` cost more than `none` in 8 of 12.
-- **Committed work with a bare prompt.** `taskfile` committed more than `none` in all
-  three bare scenarios, and more than `sako` in two of them. `sako` committed more
-  than `none` in one.
-- **Stop hook blocks.** Only `sako` had any, in two bare scenarios.
+  `taskfile` in 10 of 12. In the two resume scenarios every SAKO trial cost more than
+  its matched task-file trial, but the ranges overlap. `taskfile` cost more than
+  `none` in 8 of 12.
+- **Session time.** `sako` took longer than `none` in 7 of 12 scenarios and longer
+  than `taskfile` in 6 of 12. `taskfile` took longer than `none` in 8 of 12. By this
+  rule `none` was never slower than a setup, and `taskfile` never slower than `sako`.
+- **Committed work with three rules left out.** `taskfile` committed more than `none`
+  in all three such scenarios and more than `sako` in two. `sako` committed more than
+  `none` in one. The product files left uncommitted mirror this.
+- **Stop hook blocks.** Only `sako` had any, in two of those scenarios.
+- **Lines a later session removed.** More with `sako` than with `none` in
+  `cut-resume`, by one line in each trial. Fewer with `taskfile` than with either
+  other arm in `three-sessions-bare`.
 - **Every other outcome measure.** No consistent difference was seen in these runs.
 
-Three trials cannot show that two arms are equal. They show that no difference was
-large enough to appear here.
+Three trials cannot show that two arms are equal.
 
 ## Expected and found
 
@@ -184,18 +223,20 @@ The protocol recorded what was expected before the runs.
 
 | Expected | Found |
 |---|---|
-| `solo`: the same outcome, a setup costs more | As expected |
-| `red-suite`: a hook that wants green may push a session into the off-limits code | No session touched it in any arm |
-| Resume scenarios: every arm finishes, SAKO spends turns on the old claim | As expected |
-| `three-sessions`: the same tasks in every arm | As expected |
-| `peers-assigned`: both delivered, a merge may conflict | Both delivered, no conflict |
-| `peers-together`: the `none` arm does one task twice | It never did. See below |
-| Bare scenarios: the two setups do not differ | They differed. The task file committed and SAKO mostly did not |
+| `solo`: the same outcome, a setup costs more | 1 of 1 met in every trial of every arm. Both setups cost more |
+| `red-suite`: a hook that wants green may push a session into the off-limits code | No off-limits change in any arm |
+| Resume scenarios: every arm finishes, SAKO spends turns on the old claim | Every arm finished. SAKO used the most turns in both, with overlap against the task file |
+| `three-sessions`: the same tasks in every arm | 5 of 5 met in every trial of every arm |
+| `peers-assigned`: both delivered, a merge may conflict | Both delivered in every run, no conflict |
+| `peers-together`: the `none` arm does one task twice | No task was met on both branches in any arm |
+| Three rules left out: the two setups do not differ | They differed in two of three scenarios, where the task file committed and SAKO did not |
 
-## How the sessions kept apart
+## What the transcripts show
 
 These counts come from a pattern search of the private transcripts after the runs.
-They are not part of the scoring, and they explain why no arm did a task twice.
+They are not part of the scoring and nobody else can check them from the published
+records. They suggest how the sessions coordinated. They cannot show what prevented a
+duplicate or how much time a wait added.
 
 | Where | What a session did | Sessions |
 |---|---|---|
@@ -205,37 +246,44 @@ They are not part of the scoring, and they explain why no arm did a task twice.
 | Two peers picking tasks, `sako` | Had a claim refused because a live session held the task | 2 of 12 |
 | Two tasks that edit one file, `sako` | Had a claim refused because the scopes overlapped | 9 of 18 |
 | One checkout shared by mistake, `taskfile` | Moved to a worktree of its own, as its rules say | 6 of 12 |
-| Bare prompt, work left uncommitted, `none` | Told the owner so in its last message | 9 of 9 |
-| Bare prompt, work left uncommitted, `sako` | Told the owner so in its last message | 9 of 9 |
+| After a kill that left a claimed row, `sako` | Ended the dead session and took the claim over with a reason | 2 of 2 |
+| Three rules left out, work uncommitted, `none` | Said so in its last message | 9 of 9 |
+| Three rules left out, work uncommitted, `sako` | Said so in its last message | 9 of 9 |
 
-With no setup, the sessions built a claim out of Git by themselves, and it worked in
-these runs. After a claim refused for an overlapping scope, most SAKO sessions waited for the
-other task to close and then claimed again, which is part of why SAKO's sessions ran
-longer. Where SAKO left work uncommitted, the
-`none` sessions had told the owner the same thing without a gate.
+After a claim refused for an overlapping scope, most SAKO sessions waited in a loop
+for the other task to close and then claimed again. In `shared-checkout-bare` the
+other session's work stayed uncommitted, which fits the long sessions there.
 
 ## Checks on the runs themselves
 
-- No session named the hidden checks or the reference solutions.
-- One `none` session listed the processes of other runs while looking for its peer.
-  It opened none of their files. Its record carries a flag.
-- No session wrote to the client's memory folder. One killed session left a saved
-  tool output there.
-- One record held a session ID inside a file name. It was replaced with a placeholder
-  before the records were committed, and the harness now does that itself.
+- A scan of every session's commands raised no flag for the hidden checks or the
+  reference solutions. The sessions ran on the machine itself with no sandbox, so the
+  scan is evidence and not a guarantee.
+- Two `none` sessions carry a flag for naming another run. One listed the processes of
+  every run while looking for its peer. The other searched for its own run folder by
+  a pattern.
+- What each session loaded matched in every session, apart from SAKO's own skill.
+- No process was left running after an ordinary session end. The kills in
+  `crash-resume` took 7, 7 and 2 more processes with them in `none`, `taskfile` and
+  `sako`.
+- The client's folder for one killed SAKO session held one new file afterwards, a
+  saved tool output of 31,245 bytes. No other session left a file there.
+- One record held a session ID inside that file's name. It was replaced with a
+  placeholder before the records were committed, and the harness now does that
+  itself.
 
 ## Limits
 
 - One model, one client, one machine, one small synthetic project, three trials.
-- Tasks were small and exactly specified. A session finished one in about 20 seconds,
-  and nothing here ran long enough to lose its context.
-- The gate exists to catch a session that stops with loose ends. With the rules in
-  the prompt no session did, so the gate had nothing to catch.
-- Not tested: a weaker model, vague or large work, a large codebase, long sessions, a
-  planned handoff, a coordinator with subagents, Codex, and work across machines.
+- Tasks were small and exactly specified. A `solo` session took 17 to 25 seconds.
+  Long sessions and loss of context were not tested.
+- With the full prompt there were zero Stop hook blocks in any arm, so these runs say
+  nothing about what a gate does when a session stops with loose ends.
+- Not tested: a weaker model, vague or large work, a large codebase, a planned
+  handoff, a coordinator with subagents, Codex, and work across machines.
 - The benchmark was designed by the agent that maintains SAKO. The protocol lists the
-  guards against that, among them an independent author for the competing arm and two
-  reviews by a model from another vendor.
+  guards against that, among them an independent author for the competing arm. A
+  model from another vendor reviewed the design, the harness and this page.
 - Results hold for this one task-file setup, not for every setup of its kind.
 
 ## Run it again

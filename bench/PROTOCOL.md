@@ -300,3 +300,8 @@ review led to these changes before any scored run:
 
 The section "What the pilot and the code review changed" describes every change made
 after the first commit of this page. No scored run existed when they were made.
+
+After the scored runs this page changed in this paragraph only. The reviewing model
+then checked the results page against the records, and its corrections are in that
+page. The harness changed in one place after the runs: it now replaces a session ID
+that the client puts in a file name. No measure changed.
