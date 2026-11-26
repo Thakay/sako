@@ -133,6 +133,17 @@ def run_label(scenario, arm, trial):
     return f"{scenario}/{arm}/t{trial}"
 
 
+def by_slug(claims, ids):
+    """Status lines keyed by slug. A SAKO session may name a task by its row ID, which the
+    owner's add printed, so that ID counts as the task's slug. Two lines for one task that
+    disagree are ambiguous."""
+    rows = {task_id.lower(): slug for slug, task_id in ids.items()}
+    out = {}
+    for name, word in claims.items():
+        slug = rows.get(name.lower(), name)
+        out[slug] = word if out.get(slug, word) == word else "ambiguous"
+    return out
+
 class Run:
     """Everything one run collects. It never holds a session ID, a machine path or message
     text in what it writes to the records."""
@@ -252,10 +263,13 @@ class Run:
     def facts_of(self, plan_session, ended):
         places = {"private": self.options.private, "work": self.options.work,
                   "token": self.token, "checkouts": list(self.checkouts.values())}
-        return session.facts(self.private / f"s{plan_session.index}.jsonl", self.arm,
-                             launch=ended, places=places,
-                             red_test=arms.RED_TEST if self.plan.red_commit else None,
-                             model=self.options.model)
+        facts = session.facts(self.private / f"s{plan_session.index}.jsonl", self.arm,
+                              launch=ended, places=places,
+                              red_test=arms.RED_TEST if self.plan.red_commit else None,
+                              model=self.options.model)
+        if facts["claims"] and self.ids:
+            facts["claims"] = by_slug(facts["claims"], self.ids)
+        return facts
 
     def record_now(self):
         if self.arm == "taskfile":  # a bare scenario also reads each folder's task file

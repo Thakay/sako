@@ -35,7 +35,8 @@ PRICES = {MODEL: {"input": 4.0, "output": 20.0, "cache_write_5m": 5.0, "cache_wr
                   "cache_read": 0.2},
           "claude-haiku-5-5": {"input": 0.1, "output": 0.5, "cache_write_5m": 0.125,
                                "cache_write_1h": 0.2, "cache_read": 0.01}}
-STATUS = re.compile(r"^\s*STATUS ([a-z0-9-]+): (done|partial|not started)\s*$", re.M)
+# a task is named by its slug, or by the row ID of the arm's own record, such as T-3
+STATUS = re.compile(r"^\s*STATUS ([A-Za-z0-9-]+): (done|partial|not started)\s*$", re.M)
 # the line git commit prints, the one source of the commits a session made
 COMMIT_LINE = re.compile(r"^\[[^\]\n]+? ([0-9a-f]{7,40})\] ", re.M)
 ARM_COMMAND = {"sako": re.compile(r"sako\.py\b|\buvx\s+sako\b"),

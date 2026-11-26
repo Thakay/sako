@@ -130,3 +130,6 @@ All of these were made before any scored run of this study.
   from disk.
 - The extras gained a changelog line and a working example, and their word matching
   was tightened.
+- A status line may name a task by the row ID of the arm's own record. A SAKO session
+  that was not given the slugs named its tasks that way, and had been counted as
+  naming none.
