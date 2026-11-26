@@ -14,6 +14,9 @@ work uncommitted too, while the task file's sessions committed theirs.
 The runs cover one model on small, exactly specified tasks in short sessions. The
 [limits](#limits) say what that leaves out.
 
+A [second study](benchmark-2.md) repeats the comparison with a weaker model, loosely
+worded tasks and one scenario where later sessions are not handed the backlog.
+
 ## What was compared
 
 Three arms worked from the same backlog on the same small Python project.
