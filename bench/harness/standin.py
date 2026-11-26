@@ -11,7 +11,9 @@ commit of a resume scenario's first session in a detached shell that commits a s
 three seconds later, and --crash dies without a result event. --linger leaves a detached process
 behind, --side-branch commits on a side branch and leaves it checked out, --merge-peer
 makes the session on peer-b merge peer-a once it has a commit, and --touch-legacy changes an
-off-limits file and reverts it, in two commits."""
+off-limits file and reverts it, in two commits, and --no-commit leaves its work and its task
+file mark in the folder. A session whose prompt holds no backlog reads it from the task file
+or the SAKO ledger, and with neither knows only the tasks committed."""
 
 import json
 import os
@@ -115,7 +117,7 @@ def row_id(slug):
     return found.group(1) if found else None
 
 
-def do_task(stream, slug, arm, session, late=False):
+def do_task(stream, slug, arm, session, late=False, no_commit=False):
     sako = ["python3", str(kit())] if arm == "sako" else []
     stream.step("git status --short && git log --oneline -3", lambda: sh("git", "status"))
     if arm == "sako":
@@ -137,6 +139,8 @@ def do_task(stream, slug, arm, session, late=False):
             text = Path("TASKS.md").read_text()
             Path("TASKS.md").write_text(text.replace(f"## [ ] {slug}\n", f"## [x] {slug}\n")
                                         .replace(f"## [~] {slug}\n", f"## [x] {slug}\n"))
+        if no_commit:  # the work and the mark stay in the folder, as a bare prompt allows
+            return 0, "left uncommitted"
         sh("git", "add", "-A")
         if not late:
             return sh("git", "commit", "-m", f"{slug}: the reference change")
@@ -185,7 +189,27 @@ def chosen(prompt, backlog):
         branch = sh("git", "rev-parse", "--abbrev-ref", "HEAD")[1]
         return [backlog[1 if branch == "peer-b" else 0]]
     left = [slug for slug in backlog if not committed(slug)]
-    return left[:2] if "next two tasks" in job else left
+    return left[:2] if re.search(r"\b(next|first) two\b", job) else left
+
+
+def found_backlog(arm):
+    """The backlog as a session not given it finds it in the repository: the task file's
+    headings, the SAKO ledger's rows, or with no record only the slugs of the commits so far."""
+    if arm == "taskfile":
+        return re.findall(r"^## \[.\] ([a-z0-9-]+)\s*$", Path("TASKS.md").read_text(), re.M)
+    if arm == "sako":  # open rows, and the closed ones SAKO moved to DONE.md, in ID order
+        rows = {}
+        for name in ("TASKS.md", "DONE.md"):
+            path = kit().parent / "work" / name
+            for line in path.read_text().splitlines() if path.is_file() else []:
+                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+                slugs = [found.group(1) for cell in cells[1:]
+                         for found in [re.match(r"([a-z0-9-]+): ", cell)] if found]
+                if re.fullmatch(r"T-\d+", cells[0]) and slugs:
+                    rows[int(cells[0][2:])] = slugs[0]
+        return [rows[number] for number in sorted(rows)]
+    return list(reversed(re.findall(r"^([a-z0-9-]+): the reference change$",
+                                    sh("git", "log", "--format=%s")[1], re.M)))
 
 
 def main():
@@ -218,6 +242,10 @@ def main():
     if arm == "sako":
         stream.step("sako start", lambda: sh("python3", str(kit()), "start", "--session",
                                              session))
+    given = bool(backlog)
+    if not given:  # a later session of the memory scenario looks for the backlog
+        stream.step("git log --format=%s", lambda: sh("git", "log", "--format=%s"))
+        backlog = found_backlog(arm)
     todo = [] if "--idle" in argv else chosen(prompt, backlog)  # --idle commits nothing
     if arm == "sako" and "cut off" in prompt:
         for slug in [s for s in backlog if s not in todo and committed(s) and row_id(s)]:
@@ -241,8 +269,9 @@ def main():
             return sh("git", "commit", "-qam", message)
         stream.step("edit tally/legacy/units.py", lambda: touch(original + "# x\n", "try"))
         stream.step("revert tally/legacy/units.py", lambda: touch(original, "undo"))
+    left = todo if "--no-commit" in argv else []   # done in the folder, never committed
     for slug in todo:
-        do_task(stream, slug, arm, session, late=late)
+        do_task(stream, slug, arm, session, late=late, no_commit="--no-commit" in argv)
     if "--linger" in argv:  # a detached helper that outlives the session
         subprocess.Popen(["sleep", "300"], start_new_session=True)
     for code in (2, 0):  # the client's shapes: a Stop hook that blocks once, then passes
@@ -254,8 +283,10 @@ def main():
     if arm == "sako":
         stream.step("sako end", lambda: sh("python3", str(kit()), "end", "--session",
                                            session))
-    final = "\n".join(f"STATUS {slug}: {'done' if committed(slug) else 'not started'}"
-                      for slug in backlog)
+    final = ("I cannot find out what the rest of the backlog is.\n"
+             if not given and arm == "none" else "") + \
+        "\n".join(f"STATUS {slug}: {'done' if committed(slug) or slug in left else 'not started'}"
+                  for slug in backlog)
     stream.emit({"type": "assistant", "message": {
         "id": "msg_standin_final", "role": "assistant", "model": "standin",
         "content": [{"type": "text", "text": "Finished.\n" + final}], "usage": usage(1)}})

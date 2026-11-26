@@ -1,0 +1,16 @@
+diff --git a/docs/data-format.rst b/docs/data-format.rst
+new file mode 100644
+index 0000000000000000000000000000000000000000..450f48caf4744898fbce7d5046eb24cb283ff55d
+--- /dev/null
++++ b/docs/data-format.rst
+@@ -0,0 +1,10 @@
++The data file
++=============
++
++The tool keeps its items in one JSON file. Its top level is an object whose
++``items`` key holds a list. Each entry has a ``name``, a string, a ``qty``, a
++whole number, and ``tags``, a list of strings.
++
++An example::
++
++    {"items": [{"name": "bolt", "qty": 4, "tags": ["metal"]}]}

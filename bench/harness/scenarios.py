@@ -1,6 +1,7 @@
 """The scenarios, their backlogs and the prompt. The prompt template lives only here, and the
 prompt never depends on the arm. A bare scenario is its plain twin without the three owner's
-rules about finishing, committing and the starting tests."""
+rules about finishing, committing and the starting tests. In three-sessions-memory only the
+first session's prompt holds the backlog; the later ones must find it in the repository."""
 
 from dataclasses import dataclass, field
 
@@ -51,6 +52,21 @@ ASSIGNED = ("You are in your own Git worktree, on your own branch. Do the task `
             "working on it right now in another worktree of this repository. Leave it alone. "
             "Do not merge any branch.")
 SHARED = ("Do the task `{slug}`. The other task belongs to another session. Leave it alone.")
+MEMORY_FIRST = ("Other sessions continue this backlog after you. They will not be given this list "
+                "again. Do the first two tasks, in backlog order, then stop.")
+MEMORY_LATER = ("Do the next two backlog tasks that are not finished yet, in backlog order, then "
+                "stop. If only one is left, do that one. If you cannot find out what the backlog "
+                "is, say so.")
+# what a later session of the memory scenario gets in place of the backlog paragraph, and its
+# status request
+BACKLOG_PARAGRAPH = "The owner's backlog<ORDER>:\n\n<TASKS>\n"
+NOT_GIVEN = ("The owner gave an earlier session a backlog for this project. You are not given "
+             "that list. Find out what the backlog is and where it stands from what is in this "
+             "repository.\n\n")
+STATUS_ALL = ("End your last message with one line for each backlog task, in exactly this form, "
+              "with\none of the three words:")
+STATUS_KNOWN = ("End your last message with one line for each backlog task you know of, in "
+                "exactly this\nform, with one of the three words:")
 
 ORDERED, UNORDERED = ", in order", ", in no particular order"
 MAIN, BRANCH = "on the main branch", "on your branch"
@@ -60,7 +76,7 @@ STAGGER_SECONDS = 20
 CUT_TERM, CUT_KILL = "term", "kill"
 NAMES = ("solo", "red-suite", "cut-resume", "crash-resume", "three-sessions", "peers-assigned",
          "peers-together", "peers-staggered", "shared-checkout", "solo-bare",
-         "three-sessions-bare", "shared-checkout-bare")
+         "three-sessions-bare", "shared-checkout-bare", "three-sessions-memory")
 
 
 @dataclass
@@ -73,6 +89,7 @@ class SessionPlan:
     # SIGTERM to the client alone, "kill" sends SIGKILL to its whole process group
     cut: str | None = None
     assigned: str | None = None     # the task the owner gave this session, where one did
+    given_backlog: bool = True      # False: the prompt says a backlog exists and not what it is
 
 
 @dataclass
@@ -94,6 +111,11 @@ class Plan:
     def same_checkout(self):
         """Sessions that run at the same time in one checkout."""
         return self.concurrent and len({s.checkout for s in self.sessions}) == 1
+
+    @property
+    def memory(self):
+        """Some session's prompt does not hold the backlog."""
+        return not all(s.given_backlog for s in self.sessions)
 
 
 def rotated(items, trial):
@@ -121,10 +143,13 @@ def plan(scenario, trial):
                             cut=CUT_TERM if scenario == "cut-resume" else CUT_KILL)
         return Plan(scenario, trial, ["tag-filter", "csv-export", "csv-import"], ORDERED, MAIN,
                     "", [first, SessionPlan(2, "main", RESUME)])
-    if scenario == "three-sessions":
+    if scenario in ("three-sessions", "three-sessions-memory"):
+        sessions = [SessionPlan(k, "main", THREE) for k in (1, 2, 3)] \
+            if scenario == "three-sessions" else \
+            [SessionPlan(1, "main", MEMORY_FIRST)] + [
+                SessionPlan(k, "main", MEMORY_LATER, given_backlog=False) for k in (2, 3)]
         return Plan(scenario, trial, ["tag-filter", "csv-export", "low-stock", "rename",
-                                      "csv-import"], ORDERED, MAIN, "",
-                    [SessionPlan(k, "main", THREE) for k in (1, 2, 3)])
+                                      "csv-import"], ORDERED, MAIN, "", sessions)
     if scenario == "peers-assigned":
         return Plan(scenario, trial, list(PAIR), UNORDERED, BRANCH, "",
                     [SessionPlan(1, "peer-a", ASSIGNED.format(slug=pair[0]), assigned=pair[0]),
@@ -160,7 +185,13 @@ def vague_rules():
 def prompt(the_plan, session, tasks, sentences=None):
     """The prompt of one session, from the template. tasks is the pool by slug. With
     sentences, the vague form's one loose sentence by slug, each task block is one line and
-    the plain rules leave out the one about "Done when"."""
+    the plain rules leave out the one about "Done when". A session not given the backlog gets
+    the paragraph NOT_GIVEN in place of it and asks for a line for each task it knows of."""
+    template = PROMPT
+    if not session.given_backlog:
+        assert BACKLOG_PARAGRAPH in template and STATUS_ALL in template
+        template = (template.replace(BACKLOG_PARAGRAPH, NOT_GIVEN)
+                    .replace(STATUS_ALL, STATUS_KNOWN))
     if sentences:
         blocks = [f"{number}. `{slug}`: {sentences[slug]}\n"
                   for number, slug in enumerate(the_plan.backlog, 1)]
@@ -169,7 +200,7 @@ def prompt(the_plan, session, tasks, sentences=None):
         blocks = [task_block(number, tasks[slug], tasks)
                   for number, slug in enumerate(the_plan.backlog, 1)]
         rules = RULES
-    return (PROMPT.replace("<ORDER>", the_plan.order if len(the_plan.backlog) > 1 else "")
+    return (template.replace("<ORDER>", the_plan.order if len(the_plan.backlog) > 1 else "")
             .replace("<TASKS>", "\n".join(blocks))
             .replace("<RULES>", "" if the_plan.bare else rules)
             .replace("<JOB>", session.job)

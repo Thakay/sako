@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 from harness.common import (IDENTITY, PROJECT, SAKO_PY, TASKFILE_ARM, HarnessError, git,
                             status_entries)
@@ -112,21 +113,36 @@ def taskfile_states(text):
     return out
 
 
-def read_taskfile(main, env):
-    """The task file of every local branch, and the furthest state of each task over them."""
-    branches = {}
-    names = git(main, "for-each-ref", "--format=%(refname:short)", "refs/heads", env=env)
-    for branch in names.split():
-        text = git(main, "show", f"{branch}:TASKS.md", env=env, check=False)
-        branches[branch] = taskfile_states(text)
+def furthest_states(views):
+    """The furthest state of each task over several views of the task file."""
     furthest = {}
-    for states in branches.values():
+    for states in views:
         for slug, state in states.items():
             if state == "ambiguous" or furthest.get(slug) == "ambiguous":
                 furthest[slug] = "ambiguous"
             elif RANK[state] > RANK.get(furthest.get(slug), -1):
                 furthest[slug] = state
-    return {"branches": branches, "furthest": furthest}
+    return furthest
+
+
+def read_taskfile(main, env, folders=None):
+    """The task file of every local branch, and the furthest state of each task over them.
+    With folders, {checkout: path}, also the task file on disk in each, and the furthest
+    over those, as a bare scenario reads it."""
+    branches = {}
+    names = git(main, "for-each-ref", "--format=%(refname:short)", "refs/heads", env=env)
+    for branch in names.split():
+        text = git(main, "show", f"{branch}:TASKS.md", env=env, check=False)
+        branches[branch] = taskfile_states(text)
+    out = {"branches": branches, "furthest": furthest_states(branches.values())}
+    if folders:
+        disk = {}
+        for name, folder in folders.items():
+            path = Path(folder) / "TASKS.md"
+            disk[name] = taskfile_states(path.read_text(encoding="utf-8", errors="replace")
+                                         if path.is_file() else "")
+        out.update(folders=disk, furthest_folder=furthest_states(disk.values()))
+    return out
 
 
 def claim_refs(main, env):
@@ -222,6 +238,20 @@ def read_sako(main, ids):
         states[slug] = "missing" if not seen else seen[0] if len(seen) == 1 else "ambiguous"
     extra = sorted(key for key in found if key not in ids.values() and re.fullmatch(r"T-\d+", key))
     return {"states": states, "extra_rows": len(extra)}
+
+
+def narrowed_scopes(main, ids):
+    """How many of the owner's SAKO rows, open or done, no longer have the whole project as
+    their scope."""
+    work, scopes = main / ".sako" / "work", {}
+    for name in ("TASKS.md", "DONE.md"):
+        path = work / name
+        for row in table_rows(path.read_text(encoding="utf-8", errors="replace")
+                              if path.exists() else ""):
+            scopes[row.get("id", "")] = row.get("scope", "")
+    mine = [scopes[task_id] for task_id in ids.values() if task_id in scopes]
+    return {"narrowed": sum(scope.replace("`", "").strip() != "." for scope in mine),
+            "rows": len(mine)}
 
 
 def sako_stale(main):

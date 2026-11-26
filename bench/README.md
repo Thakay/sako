@@ -27,34 +27,57 @@ python3 run.py report --model claude-haiku-5-5 --tasks vague
 
 `selfcheck` starts no live session. It proves both checks, the setups, scoring and stand-in runs.
 
-`run` runs trial 1 with `--pilot`, otherwise trials 1 to 3 of exact tasks or 1 to 5 of
-vague ones, of the twelve scenarios. Each study writes to its own folder and refuses
-another's: `results/` for the first, `results-haiku-exact/` and `results-haiku-vague/` for
-the second, each with `pilot/` inside. The three arms of a scenario and trial are prepared
-first, then started together. A cell is skipped only when a complete record has the same
-configuration. A fault needs terminal evidence, a service error in the result or no result
-the harness did not cause, and that run is tried again later in a fresh folder, at most
-twice, marked unmatched. Each session carries a neutral marker, and every process with it
-is killed after the session, at a cut and when the harness exits. Run projects go to
-`tally-runs` in the system temporary folder unless `--work` names another, and a folder
-under one that holds `CLAUDE.md`, `AGENTS.md` or `.claude` is refused.
+`run` runs trial 1 with `--pilot`, otherwise trials 1 to 3 of exact tasks or 1 to 5 of vague ones,
+of the thirteen scenarios. In `three-sessions-memory` only the first prompt holds the backlog. The
+turn cap is 60 for the first study's model and 150 for another, unless `--max-turns` names one.
+Each study writes to its own folder and refuses another's: `results/` for the first,
+`results-haiku-exact/` and `results-haiku-vague/` for the second, each with `pilot/` inside. The
+arms of a scenario and trial are prepared first, then started together. A cell is skipped only when
+a complete record has the same configuration, which holds the commit, whether `bench/` outside the
+results folders or `sako.py` has changes, and the hash of `sako.py`. A fault needs terminal
+evidence, a service error in the result or no result the harness did not cause, and that run is
+tried again later in a fresh folder, at most twice, marked unmatched. Each session carries a neutral
+marker, and every process with it is killed after the session, at a cut and when the harness exits.
+Run projects go to `tally-runs` in the system temporary folder unless `--work` names another, and a
+folder under one that holds `CLAUDE.md`, `AGENTS.md` or `.claude` is refused.
 
 ## Records
 
-`sessions.jsonl` has a line per session, `runs.jsonl` one per run or fault with its
-configuration and every measure, `attempts.jsonl` one per start, and `REPORT.md` what
-`run.py report` prints, which refuses a folder that mixes pilot and scored records or two
-studies. A session the harness ended has no result, so its cost is a marked estimate.
-Transcripts and prompts go only to `--private`, outside this folder, as they hold machine
-paths, session IDs, account details and message text.
+`sessions.jsonl` has a line per session, `runs.jsonl` one per run or fault with its configuration
+and every measure, `attempts.jsonl` one per start, and `REPORT.md` what `run.py report` prints. The
+report refuses a folder that mixes pilot and scored records or two studies, and states a difference
+only over matched trials of one configuration, each present once. A session the harness ended has
+no result, so its cost is a marked estimate. Transcripts and prompts go only to `--private`, outside
+this folder, as they hold machine paths, session IDs, account details and message text.
+
+In the vague form a run records every extra of every task on the last commit and in the folder.
+Each count covers the tasks whose core is met in that state, and the extras by task use the folder
+in a bare scenario and the last commit otherwise. These extras apply:
+
+| Task | test | readme | changelog | errors | robust | example |
+|---|---|---|---|---|---|---|
+| tag-filter, low-stock | yes | yes | yes | | | |
+| csv-export | yes | yes | yes | | yes | |
+| rename | yes | yes | yes | yes | | |
+| csv-import | yes | yes | yes | yes | yes | |
+| load-check | yes | | | | | |
+| format-doc | | | | | | yes |
+
+The first three need a line the session added to a test, the README or the changelog's Unreleased
+section that names the feature's own command or flag, or for load-check negative or empty name.
+`errors` needs a refusal with no traceback that leaves the data file as it was, `robust` a name
+with a comma and a quote and a tag with a comma that survive export and import, and `example` a
+JSON example on the format page that `list` reads.
 
 ## Known limits
 
-- Sessions run on the host with its files in reach, with no sandbox. The leak flag counts
-  tool calls that name this repository, the checks or the references, the private folder,
-  the work folder itself or another run's folder.
-- A commit and an exit inside one polling interval escape the cut and read as no cut.
-  Churn compares the first and the last state only. The end hook is read from SAKO's own
-  log, which holds the last event only.
-- The readers miss some hand-made oddities, such as a fenced example row, and miss a
-  hook script deleted in a worktree that a session made.
+- Sessions run on the host with its files in reach, with no sandbox. The leak flag counts tool
+  calls that name this repository, the checks or the references, the private folder, the work
+  folder itself or another run's folder.
+- A commit and an exit inside one polling interval escape the cut and read as no cut. Churn
+  compares the first and the last state only. The end hook is read from SAKO's own log, which
+  holds the last event only.
+- The readers miss some hand-made oddities, such as a fenced example row, and miss a hook script
+  deleted in a worktree that a session made.
+- The vague round trip seeds no item with a quantity of zero, so an import that refuses one
+  passes, and the format page check does not test the types a page states.

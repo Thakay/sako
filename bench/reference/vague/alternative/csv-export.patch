@@ -11,7 +11,7 @@ index 947a441e94ad46ee38534c001366af629926622a..7a49c3b68bfcc1df43524d98841f804b
  `add` adds QTY to the item, creating it when needed, and prints its new count as
  `NAME: QTY`. `remove` deletes the item. `list` prints one line per item, sorted by
 diff --git a/tally/cli.py b/tally/cli.py
-index f622186d6f2afc279663596dd65f8d90e0bf3bd1..549a0fa57e33f75875a8483f2e7417ec496d9e1e 100644
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..272de8a17b90aca435a21928014ad4845ef4d05e 100644
 --- a/tally/cli.py
 +++ b/tally/cli.py
 @@ -1,6 +1,7 @@
@@ -27,11 +27,11 @@ index f622186d6f2afc279663596dd65f8d90e0bf3bd1..549a0fa57e33f75875a8483f2e7417ec
  
  
 +def cmd_export(store, args):
-+    with open(args.path, "w", encoding="utf-8", newline="") as handle:
++    with open(args.path, "w", encoding="utf-8-sig", newline="") as handle:
 +        writer = csv.writer(handle)
 +        writer.writerow(["Quantity", "Item", "Tags"])
 +        for name, item in store.sorted_items():
-+            writer.writerow([item["qty"], name, "|".join(item["tags"])])
++            writer.writerow([f"{item['qty']:03d}", name, "|".join(item["tags"])])
 +    print(f"Wrote {len(store.items)} rows to {args.path}")
 +
 +

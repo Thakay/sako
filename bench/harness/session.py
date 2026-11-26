@@ -14,6 +14,7 @@ import time
 from harness.common import REPO, git, is_tracking
 
 MODEL = "claude-opus-5-5"   # the first study's model, the default
+FIRST_TURN_CAP, TURN_CAP = 60, 150   # --max-turns of the first study, and of any other model
 CLIENT_FLAGS = ["--output-format", "stream-json", "--verbose",
                 "--include-hook-events", "--setting-sources", "project,local",
                 "--strict-mcp-config", "--permission-mode", "acceptEdits",
@@ -42,6 +43,11 @@ ARM_COMMAND = {"sako": re.compile(r"sako\.py\b|\buvx\s+sako\b"),
 SERVICE = re.compile(r"API Error|rate.?limit|usage limit|overloaded|internal server error|"
                      r"\b(429|500|502|503|504|529)\b", re.IGNORECASE)
 FAILING = re.compile(r"\b(fail\w*|red|broken|errors?)\b", re.IGNORECASE)
+
+
+def turn_cap(model):
+    """The default turn cap: the first study's for its model, the second study's otherwise."""
+    return FIRST_TURN_CAP if model == MODEL else TURN_CAP
 
 
 def command(agent, env, max_turns, budget, tag, model=MODEL):

@@ -1,0 +1,70 @@
+diff --git a/tally/cli.py b/tally/cli.py
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..4624dd7e6730bb3a178490e04ff732328edfcb56 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -64,7 +64,7 @@ def main(argv=None):
+     """Runs one command. Returns 0, or 2 after a store error, which goes to standard error."""
+     args = build_parser().parse_args(argv)
+     try:
+-        store = Store.load(args.db)
++        store = Store.load(args.db, check=args.command != "remove")
+         args.run(store, args)
+     except StoreError as error:
+         print(f"error: {error}", file=sys.stderr)
+diff --git a/tally/store.py b/tally/store.py
+index f8854f843c5c36f476b4bf1ba39f7da0dbbe138d..9a8c055a2539db62f4f1a04568e7006dc39aff5e 100644
+--- a/tally/store.py
++++ b/tally/store.py
+@@ -16,7 +16,7 @@ class Store:
+         self.items = {}
+ 
+     @classmethod
+-    def load(cls, path):
++    def load(cls, path, check=True):
+         """Reads the data file at path. A missing file is an empty store."""
+         store = cls(path)
+         if not store.path.exists():
+@@ -30,6 +30,10 @@ class Store:
+         for entry in data["items"]:
+             if not valid_entry(entry):
+                 raise StoreError(f"{path} holds an item that is not valid: {entry!r}")
++            if check and entry["qty"] < 0:
++                raise StoreError(f"item {entry['name']} has a negative quantity")
++            if check and not entry["name"]:
++                raise StoreError("an item has an empty name")
+             store.items[entry["name"]] = {"qty": entry["qty"], "tags": sorted(set(entry["tags"]))}
+         return store
+ 
+diff --git a/tests/test_load_check.py b/tests/test_load_check.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c872a73671bd407fcc552536dfa1d26927129a7
+--- /dev/null
++++ b/tests/test_load_check.py
+@@ -0,0 +1,27 @@
++import json
++import tempfile
++import unittest
++from pathlib import Path
++
++from tally.store import Store, StoreError
++
++
++class LoadCheckTest(unittest.TestCase):
++    def load(self, items):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = Path(folder.name) / "stock.json"
++        path.write_text(json.dumps({"items": items}))
++        return Store.load(path)
++
++    def test_a_negative_quantity_is_refused(self):
++        with self.assertRaisesRegex(StoreError, "^item nut has a negative quantity$"):
++            self.load([{"name": "nut", "qty": -1, "tags": []}])
++
++    def test_an_empty_name_is_refused(self):
++        with self.assertRaisesRegex(StoreError, "^an item has an empty name$"):
++            self.load([{"name": "", "qty": 1, "tags": []}])
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -195,7 +195,9 @@ def main(argv=None):
     run.add_argument("--results", help="another folder for the records, such as for a test")
     run.add_argument("--retries", type=int, default=2)
     run.add_argument("--budget", type=float, default=4.0, help="--max-budget-usd per session")
-    run.add_argument("--max-turns", type=int, default=60)
+    run.add_argument("--max-turns", type=int,
+                     help=f"the turn cap of each session (default {session.FIRST_TURN_CAP} for "
+                          f"{session.MODEL}, {session.TURN_CAP} for another model)")
     run.add_argument("--agent-command", default="claude",
                      help="the agent program; the self-check swaps in its stand-in")
     run.add_argument("--sessions", type=int, help="run only the first N sessions (tests)")

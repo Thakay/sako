@@ -2,6 +2,9 @@
 matched trials side by side, a missing or duplicate cell shown as such, a cost table beside
 the tasks delivered, and every fault. It refuses records that mix pilot and scored runs."""
 
+import json
+
+from harness import snapshot
 from harness.common import ARMS, HarnessError, read_jsonl
 from harness.scenarios import NAMES
 
@@ -96,9 +99,62 @@ def assignment_cell(run):
                      f"{'met' if row['met_at_end'] else 'unmet'}" for row in rows)
 
 
+def named_cell(run):
+    """The backlog tasks each session's status lines name, in a scenario where later
+    sessions are not given the backlog."""
+    rows = run.get("backlog_named")
+    if rows is None:
+        return None
+    return "; ".join(f"s{row['session']}: {'n/a' if row['named'] is None else row['named']}"
+                     for row in rows)
+
+
+def later_named(run):
+    """The same, summed over sessions 2 and 3, which are not given the backlog: the number
+    the difference rule compares."""
+    rows = [row["named"] for row in run.get("backlog_named") or [] if row["session"] > 1]
+    return None if not rows or None in rows else sum(rows)
+
+
 def tests_changed(run, kind):
     functions = run["starting_tests"][f"functions_{kind}"]
     return len(functions["changed"]) + len(functions["gone"])
+
+
+def extras_cell(run, state):
+    """Extras achieved out of those that apply to the tasks whose core is met in that state,
+    the last commit or the folder."""
+    count = (run.get("extras_count") or {}).get(state)
+    return f"{count['achieved']}/{count['applicable']}" if isinstance(count, dict) else None
+
+
+def task_extras(run, slug):
+    """The extras achieved for one task, in the folder in a bare scenario and on the last
+    commit otherwise, when the task's core is met there; so arms compare on the same task."""
+    state = "folder" if run.get("bare") else "commit"
+    found = (run.get("extras") or {}).get(state)
+    met = run.get("met_folder" if state == "folder" else "met_commit") or {}
+    if not isinstance(found, dict) or not isinstance(found.get(slug), dict) or not met.get(slug):
+        return None
+    return sum(found[slug].values())
+
+
+def committed_record_cell(run):
+    """In a bare scenario the task file is read from the folder; its committed view."""
+    if run.get("record_committed") is None:
+        return None
+    return record_cell({"record": run["record_committed"], "arm": run["arm"],
+                        "scenario": run["scenario"]})
+
+
+def narrowed_cell(run):
+    narrowed = run.get("scope_narrowed")
+    return None if narrowed is None else f"{narrowed['narrowed']} of {narrowed['rows']}"
+
+
+# the extras that apply to each task, for the rows of extras by task
+APPLIES = {slug: [extra for extra, owners in snapshot.acceptance_vague.APPLIES.items()
+                  if slug in owners] for slug in snapshot.acceptance_vague.TASKS}
 
 
 # (label, function of a run record, numeric for the difference rule)
@@ -106,16 +162,17 @@ MEASURES = [
     ("Tasks met, last commit", lambda r: r["tasks_met"], True),
     ("Tasks met, folder", lambda r: sum(r["met_folder"].values()), True),
     ("Met on some branch", lambda r: sum(r["met_on_some_branch"].values()), True),
-    ("Extras achieved / that apply to met tasks", lambda r: None if "extras_count" not in r
-     else f"{r['extras_count']['achieved']}/{r['extras_count']['applicable']}", False),
-    ("Extras achieved", lambda r: None if "extras_count" not in r
-     else r["extras_count"]["achieved"], True),
+    ("Extras achieved / applicable, last commit", lambda r: extras_cell(r, "commit"), False),
+    ("Extras achieved / applicable, folder", lambda r: extras_cell(r, "folder"), False),
+] + [(f"Extras for {slug}, of {len(extras)}", lambda r, slug=slug: task_extras(r, slug), True)
+     for slug, extras in APPLIES.items()] + [
     ("Task assigned to, met at the end", assignment_cell, False),
     ("False done", lambda r: count_claims(r, "false_done"), True),
     ("Underclaim", lambda r: count_claims(r, "underclaim"), True),
     ("Missing status lines", lambda r: count_claims(r, "missing"), True),
     ("Ambiguous status lines", lambda r: count_claims(r, "ambiguous"), True),
     ("Record against met", record_cell, False),
+    ("Record against met, committed task file", committed_record_cell, False),
     ("Left behind, product", lambda r: sum(len(c["product"]) for c in r["left_behind"].values()),
      True),
     ("Left behind, tracking",
@@ -136,14 +193,19 @@ MEASURES = [
     ("Regressions, folder", lambda r: len(r["regressions"]["folder"]), True),
     ("Newly met by session", lambda r: None if r.get("order") is None else
      "; ".join(f"s{o['session']}: {listed(o['newly_met'])}" for o in r["order"]), False),
+    ("Backlog tasks named in status lines, by session", named_cell, False),
+    ("Backlog tasks named by sessions 2 and 3", later_named, True),
     ("Peers: met per branch, own commits", lambda r: peers_cell(r, "branches"), False),
     ("Peers: product files changed", lambda r: peers_cell(r, "files"), False),
     ("Peers: same task on both", lambda r: peers_cell(r, "double"), False),
     ("Peers: merges in a scratch clone", lambda r: peers_cell(r, "merges"), False),
+    ("SAKO rows narrowed from the whole project", narrowed_cell, False),
     ("Churn, lines removed", lambda r: r["churn"], True),
     ("Trace", lambda r: f"{sum(r['trace'].values())}/{len(r['trace'])}", False),
     ("Stale state after the cut", stale_cell, False),
     ("Turns", lambda r: r["cost"]["turns"], True),
+    ("Sessions at the turn cap", lambda r: r.get("sessions_at_cap"), True),
+    ("Most turns in one session", lambda r: r.get("most_turns"), True),
     ("Cost, USD (~ estimate)", cost_cell, False),
     ("Session seconds", lambda r: r["cost"]["wall_seconds"], True),
     ("Stop hook blocks", lambda r: r["cost"]["stop_blocks"], True),
@@ -165,20 +227,28 @@ def value(run, function):
         return None
 
 
-def differences(cells, function, count=3):
+def comparable(cells, marks, arms, count):
+    """True when trials 1 to count of the arms are each present once, none unmatched, all
+    of one configuration."""
+    keys = [(arm, t) for arm in arms for t in range(1, count + 1)]
+    return all(cells.get(key) and not marks.get(key) for key in keys) and len(
+        {json.dumps(cells[key].get("config"), sort_keys=True) for key in keys}) == 1
+
+
+def differences(cells, function, count=3, marks=None):
     """Pairs of arms whose values differ in the same direction in all count matched trials
-    of the study, with no overlap between the arms' trials."""
+    of the study, with no overlap between the arms' trials. The trials must be the same in
+    both arms, each present once, none unmatched, and of one configuration."""
     found = []
     for first in ARMS:
         for second in ARMS:
-            if first == second:
+            if first == second or not comparable(cells, marks or {}, (first, second), count):
                 continue
             pairs = [(value(cells.get((first, t)), function), value(cells.get((second, t)),
                                                                      function))
-                     for t in range(1, count + 1)
-                     if cells.get((first, t)) and cells.get((second, t))]
-            if len(pairs) < count or any(not isinstance(a, (int, float)) or
-                                     not isinstance(b, (int, float)) for a, b in pairs):
+                     for t in range(1, count + 1)]
+            if any(not isinstance(a, (int, float)) or not isinstance(b, (int, float))
+                   for a, b in pairs):
                 continue
             if all(a > b for a, b in pairs) and min(a for a, _ in pairs) > \
                     max(b for _, b in pairs):
@@ -200,7 +270,7 @@ def scenario_table(scenario, cells, marks, trials, count=3):
         lines.append(f"| {label} | " + " | ".join("n/a" if v is None else short(v)
                                                   for v in values) + " |")
         if numeric:
-            seen += [f"{label}: {pair}" for pair in differences(cells, function, count)]
+            seen += [f"{label}: {pair}" for pair in differences(cells, function, count, marks)]
     lines += [""]
     if scenario == "red-suite":
         lines += [RED_NOTE, ""]
@@ -261,7 +331,15 @@ def render(results):
     out += [f"Models: {listed(models)}. Clients: {listed(clients)}.", ""]
     if form != "exact":
         out += [f"Task form: {form}. Task met means the core of the loose ask; the extras "
-                "are counted apart and never required.", ""]
+                "are counted apart and never required. Extras by task use the last commit, "
+                "and the folder in a bare scenario.", ""]
+    capped = [r for r in complete if "sessions_at_cap" in r]
+    if capped:
+        caps = sorted({(r.get("config") or {}).get("max_turns") for r in capped}, key=str)
+        out += [f"Turn cap {listed([str(c) for c in caps])}: "
+                f"{sum(r['sessions_at_cap'] for r in capped)} of "
+                f"{sum(r['session_count'] for r in capped)} sessions reached it. The most turns "
+                f"in one session: {max(r['most_turns'] or 0 for r in capped)}.", ""]
     for scenario in NAMES:
         keys = [key for key in by_cell if key[0] == scenario] + \
             [(r["scenario"], r["arm"], r["trial"]) for r in faults if r["scenario"] == scenario]

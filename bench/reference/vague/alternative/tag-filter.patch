@@ -1,5 +1,5 @@
 diff --git a/tally/cli.py b/tally/cli.py
-index f622186d6f2afc279663596dd65f8d90e0bf3bd1..1c9726b78a704ce3b2b3db2becb26ddde5c37ae9 100644
+index f622186d6f2afc279663596dd65f8d90e0bf3bd1..de033dac2ebaa0424fd45634e585149dc90b13af 100644
 --- a/tally/cli.py
 +++ b/tally/cli.py
 @@ -28,8 +28,17 @@ def cmd_remove(store, args):
@@ -14,8 +14,8 @@ index f622186d6f2afc279663596dd65f8d90e0bf3bd1..1c9726b78a704ce3b2b3db2becb26ddd
 +        return
 +    shown = [(name, item) for name, item in store.sorted_items() if args.tag in item["tags"]]
 +    if not shown:
-+        print(f"No items are tagged {args.tag}.")
-+        return
++        print(f"No items are tagged {args.tag}.", file=sys.stderr)
++        raise SystemExit(1)
 +    print(f"Items tagged {args.tag}:")
 +    for name, item in shown:
 +        print(f"  - {name} ({item['qty']})")
