@@ -129,18 +129,28 @@ A repeated stop or a hook error can let a session end. Read the
 
 ## Benchmark
 
-**In 420 scored runs, SAKO did not beat a plain task file on any measure of tasks
-delivered.** Headless Claude Code sessions worked with no setup, a task file with one
-Stop hook, or SAKO. Hidden checks scored the tasks, under a protocol fixed in advance.
+**In 420 scored runs, SAKO delivered no more tasks than a plain task file.** Headless
+Claude Code sessions ran as the stock client alone, with a task file of written rules
+and one Stop hook, or with SAKO. Hidden checks scored the tasks, under a protocol fixed
+in advance.
 
 - [The first study](https://github.com/Thakay/sako/blob/main/docs/benchmark.md) ran
-  `claude-opus-5-5` on exactly specified tasks in 108 runs. No outcome was better
-  with SAKO than with the task file, and SAKO cost more than the task file in 10 of
-  12 scenarios.
-- [The second study](https://github.com/Thakay/sako/blob/main/docs/benchmark-2.md)
-  ran `claude-haiku-5-5` in 312 runs, most with loosely worded tasks. When only the
-  first of three sessions got the backlog, no setup delivered 2 of 5 tasks in every
-  trial and both setups 5 of 5.
+  `claude-opus-5-5` on exactly specified tasks in 108 runs. SAKO delivered no more tasks
+  than the task file, and its recorded cost was higher than the task file's in all 36
+  matched pairs of runs. Its mean cost was higher in all 12 scenarios, and in 10 of them
+  the trial ranges did not overlap.
+- [The second study](https://github.com/Thakay/sako/blob/main/docs/benchmark-2.md) ran
+  `claude-haiku-5-5` in 312 runs, most with loosely worded tasks. With those tasks the
+  task file put more tasks on main than SAKO in 7 of 13 scenarios, summed over the five
+  trials, and in 4 with no overlap between the trial ranges. When only the first of
+  three sessions got the backlog, the stock client delivered 2 of 5 tasks in every
+  trial, and the task file and SAKO 5 of 5.
+
+| Records | Report | Runs | Sessions | Attempts |
+|---|---|---|---|---|
+| First study | [REPORT.md](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/REPORT.md) | [runs.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/runs.jsonl) | [sessions.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/sessions.jsonl) | [attempts.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/attempts.jsonl) |
+| Second study, exact tasks | [REPORT.md](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/REPORT.md) | [runs.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/runs.jsonl) | [sessions.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/sessions.jsonl) | [attempts.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/attempts.jsonl) |
+| Second study, loose tasks | [REPORT.md](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/REPORT.md) | [runs.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/runs.jsonl) | [sessions.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/sessions.jsonl) | [attempts.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/attempts.jsonl) |
 
 The runs did not test long sessions that lose context, large work, a large codebase,
 or real use over weeks.

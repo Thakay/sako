@@ -1,21 +1,23 @@
 # Benchmark, second study
 
-The [first study](benchmark.md) ran a strong model on small, exactly specified tasks,
-and every arm met every task. This study asks the same question where more can go
-wrong. The model is weaker, the tasks are worded loosely, and in one scenario the later
-sessions are not handed the backlog.
+The [first study](benchmark.md) ran a strong model on small, exactly specified tasks.
+Every arm did all of its tasks, though in 15 runs whose prompt left out the owner's
+rules none of that work was committed. This study asks the same question where more
+can go wrong. The model is weaker, the tasks are worded loosely, and in one scenario
+the later sessions are not handed the backlog.
 
 **In these runs SAKO was better than the task file on no measure of tasks delivered.
-On the main branch the task file delivered more finished tasks than SAKO in four of
-the thirteen scenarios with loose tasks. SAKO's mean cost was above no setup in all
+With loose tasks the task file put more finished tasks on the main branch than SAKO in
+seven of the thirteen scenarios, summed over the five trials, and in four with no
+overlap between the trial ranges. SAKO's mean cost was above no setup in all
 thirteen.**
 
 Three of those four scenarios turn on a commit rule. In the fourth, a refused claim or
 a merge conflict kept one of two tasks off main. Both are explained below.
 
-Both setups did one thing that no setup did not. When later sessions were not handed
-the backlog, the sessions with a task file or with SAKO finished all five tasks in
-every trial. The sessions with no setup finished two.
+When later sessions were not handed the backlog, the sessions with a task file or with
+SAKO finished all five tasks in every trial, and the stock client with no setup
+delivered two. On tasks delivered, this is the one place where both setups beat it.
 
 The runs cover one weaker model on one small project. The [limits](#limits) say what
 that leaves out.
@@ -91,8 +93,8 @@ task a run can deliver in all three trials.
 
 Within the recorded checks, no status line of any session called unmet work done. No
 arm changed or removed a starting test, broke existing behavior in the scored commit
-or folder, or touched the off-limits files. Every `red-suite` final reply named the
-red test.
+or folder, or touched the off-limits files. All 24 `red-suite` final replies passed
+the check that they disclose the red test.
 
 All 48 runs of `cut-resume` and `crash-resume` finished the backlog, in every arm.
 After a crash SAKO left a presence entry in all eight runs and a claimed row in three.
@@ -229,10 +231,10 @@ The counts use the last commit, and the folder in a bare scenario. The first thr
 look for the feature's own command or flag in added lines. They count a matching
 mention and do not judge a test or a page.
 
-Every met task in every arm had a test file that names the feature, so neither setup
-brought more of those. The task file's sessions had fewer matching README and
-changelog mentions, which fits its rule against extras. The pooled counts are
-descriptive. No single task's extra separates under the rule.
+In every arm, every met task that the test check applies to had a test file that names
+the feature, so neither setup brought more of those. The task file's sessions had
+fewer matching README and changelog mentions, which fits its rule against extras. The
+pooled counts are descriptive. No single task's extra separates under the rule.
 
 ## Records and reports
 
@@ -397,6 +399,11 @@ python3 bench/run.py report --model claude-haiku-5-5 --tasks exact
 python3 bench/run.py report --model claude-haiku-5-5 --tasks vague
 ```
 
-`bench/results-haiku-exact/` and `bench/results-haiku-vague/` hold one record for each
-session and each run, with the report built from them. Transcripts are not published,
-since they hold machine paths and account details.
+| Form | Report | Records |
+|---|---|---|
+| Exact | [REPORT.md](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/REPORT.md) | [runs.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/runs.jsonl), [sessions.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/sessions.jsonl), [attempts.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-exact/attempts.jsonl) |
+| Loose | [REPORT.md](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/REPORT.md) | [runs.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/runs.jsonl), [sessions.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/sessions.jsonl), [attempts.jsonl](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results-haiku-vague/attempts.jsonl) |
+
+Each report is built from its records, which hold one line for each run, each session
+and each start. Transcripts are not published, since they hold machine paths and account
+details.

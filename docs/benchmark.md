@@ -3,8 +3,10 @@
 Does SAKO add anything to the work of coding agents over no setup at all, or over a
 plain task file with written rules and one Stop hook? This page reports measured runs.
 
-**In these runs no outcome was better with SAKO than with the task file. SAKO cost
-more than the task file in 10 of 12 scenarios, and more than no setup in all 12.**
+**In these runs SAKO delivered no more tasks than the task file. Its recorded cost was
+higher than the task file's in all 36 matched pairs of runs. Its mean cost was higher in
+all 12 scenarios, and in 10 of them the trial ranges did not overlap. It cost more than
+no setup in all 12, with no overlap in any.**
 
 Against no setup, SAKO changed one outcome. With the owner's rules left out of the
 prompt, its sessions committed a five-task backlog that the sessions with no setup
@@ -45,8 +47,15 @@ checks decided whether a task was met. The design, the scoring rules and what wa
 expected were fixed and committed before the scored runs, in
 [the protocol](https://github.com/Thakay/sako/blob/72744409a0891eec3df6cf040fa131967c7ae1b7/bench/PROTOCOL.md).
 
-This page summarizes. The value of every measure in every trial is in
-`bench/results/REPORT.md`, which the harness prints from the records.
+This page summarizes.
+[The report](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/REPORT.md),
+which the harness prints from the records, gives every trial's value of each measure it
+lists. Counts it leaves out, such as the tool calls that failed, are in
+[the run records](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/runs.jsonl)
+and
+[the session records](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/sessions.jsonl).
+[The attempt records](https://github.com/Thakay/sako/blob/2dc3e593ae7379e418f1b9df8481254c91a499a9/bench/results/attempts.jsonl)
+list every start.
 
 ## Outcomes when the prompt carries the owner's rules
 
