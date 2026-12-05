@@ -1,7 +1,7 @@
 # Benchmark
 
 Does SAKO add anything to the work of coding agents over no setup at all, or over a
-plain task file with written rules and one Stop hook? This page reports measured runs.
+task file with rules and a Stop hook? This page reports measured runs.
 
 **In these runs SAKO delivered no more tasks than the task file. Its recorded cost was
 higher than the task file's in all 36 matched pairs of runs. Its mean cost was higher in

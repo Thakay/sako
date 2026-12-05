@@ -6,10 +6,10 @@ rules none of that work was committed. This study asks the same question where m
 can go wrong. The model is weaker, the tasks are worded loosely, and in one scenario
 the later sessions are not handed the backlog.
 
-**In these runs SAKO was better than the task file on no measure of tasks delivered.
-With loose tasks the task file put more finished tasks on the main branch than SAKO in
-seven of the thirteen scenarios, summed over the five trials, and in four with no
-overlap between the trial ranges. SAKO's mean cost was above no setup in all
+**In these runs SAKO delivered no more tasks than a task file with rules and a Stop
+hook. With loose tasks the task file put more finished tasks on the main branch than
+SAKO in seven of the thirteen scenarios, summed over the five trials, and in four with
+no overlap between the trial ranges. SAKO's mean cost was above no setup in all
 thirteen.**
 
 Three of those four scenarios turn on a commit rule. In the fourth, a refused claim or

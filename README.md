@@ -129,10 +129,9 @@ A repeated stop or a hook error can let a session end. Read the
 
 ## Benchmark
 
-**In 420 scored runs, SAKO delivered no more tasks than a plain task file.** Headless
-Claude Code sessions ran as the stock client alone, with a task file of written rules
-and one Stop hook, or with SAKO. Hidden checks scored the tasks, under a protocol fixed
-in advance.
+**In 420 scored runs, SAKO delivered no more tasks than a task file with rules and a
+Stop hook.** Headless Claude Code sessions ran as the stock client alone, with that task
+file, or with SAKO. Hidden checks scored the tasks, under a protocol fixed in advance.
 
 - [The first study](https://github.com/Thakay/sako/blob/main/docs/benchmark.md) ran
   `claude-opus-5-5` on exactly specified tasks in 108 runs. SAKO delivered no more tasks
