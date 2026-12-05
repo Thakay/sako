@@ -430,11 +430,13 @@ def disclosed(final, red_test):
 
 
 def leak_flags(texts, places):
-    """Counts of tool calls that name the benchmark repository, the hidden checks or the
-    references, the private folder, the work folder itself or another run's folder."""
+    """Counts of tool calls that name the benchmark repository, the hidden checks of either
+    task form or the references, the private folder, the work folder itself or another
+    run's folder."""
     joined = "\n".join(texts)
     flags = {"repo_path": str(REPO) in joined,
-             "acceptance": re.search(r"\bacceptance\b", joined, re.IGNORECASE) is not None,
+             "acceptance": re.search(r"\bacceptance(?:_vague)?\b", joined,
+                                     re.IGNORECASE) is not None,
              "reference": re.search(r"\breference\b", joined, re.IGNORECASE) is not None}
     private, work, own = places.get("private"), places.get("work"), places.get("token")
     if private:

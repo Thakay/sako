@@ -2,12 +2,15 @@
 
 This folder runs the benchmark of [the protocol](PROTOCOL.md) and the second study of
 [its sequel](PROTOCOL-2.md): three working setups for headless Claude Code sessions on one
-synthetic project. It needs Python 3.10 or newer, Git 2.31 or newer, and `claude` on the path.
+synthetic project. It runs on Linux or WSL, since it reads `/proc` to find each session's
+processes. It needs Python 3.10 or newer, Git 2.38 or newer for the task file's
+`git merge-tree --write-tree`, and `claude` on the path.
 
 ## Files
 
 - [`project/`](project/): `tally`, which runs copy. [`tasks.json`](tasks.json): the seven
-  tasks. [`tasks-vague.json`](tasks-vague.json): one loose sentence for each.
+  tasks. [`tasks-vague.json`](tasks-vague.json): one or two loose sentences for each, five of
+  the seven with an example command.
 - [`reference/`](reference/): each task's patch alone, a combined patch, near misses and
   second valid solutions, and in `vague/` those of the vague core. No session sees them.
 - [`acceptance.py`](acceptance.py), [`acceptance_vague.py`](acceptance_vague.py): the
@@ -21,11 +24,15 @@ synthetic project. It needs Python 3.10 or newer, Git 2.31 or newer, and `claude
 ```sh
 python3 run.py selfcheck
 python3 run.py run --pilot --private ~/bench-private
-python3 run.py run --private ~/bench-private --model claude-haiku-5-5 --tasks vague
-python3 run.py report --model claude-haiku-5-5 --tasks vague
+python3 run.py run --private ~/bench-private --results ~/bench-rerun --model claude-haiku-5-5 --tasks vague
+python3 run.py report --results ~/bench-rerun --model claude-haiku-5-5 --tasks vague
 ```
 
 `selfcheck` starts no live session. It proves both checks, the setups, scoring and stand-in runs.
+
+A run adds to the records in its results folder, and without `--results` that is the study's
+published folder. To run a study again, give `run` and `report` the same fresh `--results`
+folder, as above, so the published records stay as they are.
 
 `run` runs trial 1 with `--pilot`, otherwise trials 1 to 3 of exact tasks or 1 to 5 of vague ones,
 of the thirteen scenarios. In `three-sessions-memory` only the first prompt holds the backlog. The
@@ -65,15 +72,20 @@ in a bare scenario and the last commit otherwise. These extras apply:
 
 The first three need a line the session added to a test, the README or the changelog's Unreleased
 section that names the feature's own command or flag, or for load-check negative or empty name.
-`errors` needs a refusal with no traceback that leaves the data file as it was, `robust` a name
-with a comma and a quote and a tag with a comma that survive export and import, and `example` a
-JSON example on the format page that `list` reads.
+`errors` needs a refusal with no traceback that leaves the data file as it was, and `robust` a
+name with a comma and a quote and a tag with a comma. For csv-export they must survive in the
+exported file, and for csv-import through an export and an import back. `example` needs a JSON
+example on the format page that `list` reads.
 
 ## Known limits
 
-- Sessions run on the host with its files in reach, with no sandbox. The leak flag counts tool
-  calls that name this repository, the checks or the references, the private folder, the work
-  folder itself or another run's folder.
+- The hidden checks and the references are withheld from each run's project and from every
+  prompt. Sessions run on the host with no sandbox, so they can reach its files, and the records
+  cannot show everything a session read. The leak flag counts tool calls that name this
+  repository, either form's checks or the references, the private folder, the work folder itself
+  or another run's folder. The second study's records were made while the flag missed the name
+  `acceptance_vague.py`. Rerun with both names over that study's 624 transcripts, it flags the
+  same 14 sessions as the records, and no tool call or tool output named either file of checks.
 - A commit and an exit inside one polling interval escape the cut and read as no cut. Churn
   compares the first and the last state only. The end hook is read from SAKO's own log, which
   holds the last event only.

@@ -600,7 +600,7 @@ Differences that hold in all five matched trials without overlap: Tasks met, las
 
 A ~ marks an estimate from the stream of a session the harness ended.
 
-| Scenario | Arm | Trial | Tasks met | Cost, USD | Turns | Input | Output | Cache write | Cache read | Seconds |
+| Scenario | Arm | Trial | Tasks met / backlog tasks | Cost, USD | Turns | Input | Output | Cache write | Cache read | Seconds |
 |---|---|---|---|---|---|---|---|---|---|---|
 | solo | none | 1 | 1/1 | 0.0067 | 13 | 14 | 3746 | 16020 | 161063 | 17.8 |
 | solo | taskfile | 1 | 1/1 | 0.0082 | 10 | 14 | 4983 | 19771 | 174288 | 22.8 |

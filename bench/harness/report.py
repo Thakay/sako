@@ -289,8 +289,8 @@ def tokens_cell(run, kind):
 def cost_table(cells):
     lines = ["## Cost beside the tasks delivered", "",
              "A ~ marks an estimate from the stream of a session the harness ended.", "",
-             "| Scenario | Arm | Trial | Tasks met | Cost, USD | Turns | Input | Output | "
-             "Cache write | Cache read | Seconds |", "|---" * 11 + "|"]
+             "| Scenario | Arm | Trial | Tasks met / backlog tasks | Cost, USD | Turns | Input | "
+             "Output | Cache write | Cache read | Seconds |", "|---" * 11 + "|"]
     for run in sorted(cells, key=lambda r: (NAMES.index(r["scenario"]), r["trial"],
                                             ARMS.index(r["arm"]))):
         cost = run["cost"]
