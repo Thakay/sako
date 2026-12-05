@@ -20,7 +20,8 @@ planner, and tests, with hooks for Claude Code and Codex on
 [supported clients](https://github.com/Thakay/sako/blob/main/docs/compatibility.md).
 
 **Alpha** · [Get started](#get-started) · [See it in use](#see-it-in-use) ·
-[Documentation](#explore-further) · [MIT](https://github.com/Thakay/sako/blob/main/LICENSE)
+[Benchmark](#benchmark) · [Documentation](#explore-further) ·
+[MIT](https://github.com/Thakay/sako/blob/main/LICENSE)
 
 Commands and file formats can change in any 0.x release.
 
@@ -125,6 +126,24 @@ work awaiting a commit. It prompts correction; you still review the result.
 A repeated stop or a hook error can let a session end. Read the
 [exact rules](https://github.com/Thakay/sako/blob/main/SAKO.md#done-means) or
 [walk through a finish](https://github.com/Thakay/sako/blob/main/docs/demo.md).
+
+## Benchmark
+
+**In 420 scored runs, SAKO did not beat a plain task file on any measure of tasks
+delivered.** Headless Claude Code sessions worked with no setup, a task file with one
+Stop hook, or SAKO. Hidden checks scored the tasks, under a protocol fixed in advance.
+
+- [The first study](https://github.com/Thakay/sako/blob/main/docs/benchmark.md) ran
+  `claude-opus-5-5` on exactly specified tasks in 108 runs. No outcome was better
+  with SAKO than with the task file, and SAKO cost more than the task file in 10 of
+  12 scenarios.
+- [The second study](https://github.com/Thakay/sako/blob/main/docs/benchmark-2.md)
+  ran `claude-haiku-5-5` in 312 runs, most with loosely worded tasks. When only the
+  first of three sessions got the backlog, no setup delivered 2 of 5 tasks in every
+  trial and both setups 5 of 5.
+
+The runs did not test long sessions that lose context, large work, a large codebase,
+or real use over weeks.
 
 ## Explore further
 
